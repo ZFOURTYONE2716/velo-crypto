@@ -1,0 +1,214 @@
+// P-256 (secp256r1) ECDSA verification, pure Velo.
+//
+// Field elements reuse the base-2^16 limb arrays and generic binary
+// reduction from rsa.velo: slower than Montgomery, but the formulas stay
+// short and the published test vectors decide correctness.
+//
+//   var key = ec_pub_from_spki(x.spki)
+//   var ok = ecdsa_verify_p256(key, x.sig, sha256_raw(x.tbs))
+
+import "crypto.velo"
+import "der.velo"
+import "rsa.velo"
+
+dfn p256_p() -> [Int]:
+    return bi_from_bytes(crypto_hex_decode("ffffffff00000001000000000000000000000000ffffffffffffffffffffffff"))
+
+dfn p256_n() -> [Int]:
+    return bi_from_bytes(crypto_hex_decode("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551"))
+
+dfn p256_gx() -> [Int]:
+    return bi_from_bytes(crypto_hex_decode("6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296"))
+
+dfn p256_gy() -> [Int]:
+    return bi_from_bytes(crypto_hex_decode("4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5"))
+
+dfn p256_b() -> [Int]:
+    return bi_from_bytes(crypto_hex_decode("5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b"))
+
+// --- generic modular helpers (any odd modulus) ---
+
+dfn fm_add(a: [Int], b: [Int], m: [Int]) -> [Int]:
+    return bi_mod(bi_add(a, b), m)
+
+dfn fm_sub(a: [Int], b: [Int], m: [Int]) -> [Int]:
+    if bi_cmp(a, b) >= 0:
+        return bi_sub(a, b)
+    return bi_sub(m, bi_sub(b, a))
+
+dfn fm_mul(a: [Int], b: [Int], m: [Int]) -> [Int]:
+    return bi_mod(bi_mul(a, b), m)
+
+// fm_inv is a^(m-2) mod m (m prime) by Fermat.
+dfn fm_inv(a: [Int], m: [Int]) -> [Int]:
+    return bi_modexp_big(a, bi_sub(m, [2]), m)
+
+// --- field arithmetic mod p ---
+
+dfn fp_add(a: [Int], b: [Int]) -> [Int]:
+    return fm_add(a, b, p256_p())
+
+dfn fp_sub(a: [Int], b: [Int]) -> [Int]:
+    return fm_sub(a, b, p256_p())
+
+dfn fp_mul(a: [Int], b: [Int]) -> [Int]:
+    return fm_mul(a, b, p256_p())
+
+dfn fp_sqr(a: [Int]) -> [Int]:
+    return fp_mul(a, a)
+
+dfn fp_inv(a: [Int]) -> [Int]:
+    return fm_inv(a, p256_p())
+
+// --- Jacobian points (Z = 0 or empty means infinity) ---
+
+struct Jac:
+    x: [Int]
+    y: [Int]
+    z: [Int]
+
+dfn jac_inf() -> Jac:
+    return Jac(make_array(0, 0), [1], make_array(0, 0))
+
+dfn jac_is_inf(p: Jac) -> Bool:
+    return len(p.z) == 0
+
+// jac_double uses dbl-2001-b (a = -3):
+//   delta = Z^2, gamma = Y^2, beta = X*gamma
+//   alpha = 3*(X-delta)*(X+delta)
+//   X3 = alpha^2 - 8*beta
+//   Z3 = (Y+Z)^2 - gamma - delta
+//   Y3 = alpha*(4*beta - X3) - 8*gamma^2
+dfn jac_double(p: Jac) -> Jac:
+    if jac_is_inf(p):
+        return p
+    var delta = fp_sqr(p.z)
+    var gamma = fp_sqr(p.y)
+    var beta = fp_mul(p.x, gamma)
+    var alpha = fm_mul([3], fp_mul(fp_sub(p.x, delta), fp_add(p.x, delta)), p256_p())
+    var b2 = fp_add(beta, beta)
+    var b4 = fp_add(b2, b2)
+    var b8 = fp_add(b4, b4)
+    var x3 = fp_sub(fp_sqr(alpha), b8)
+    var g2 = fp_sqr(gamma)
+    var g4 = fp_add(g2, g2)
+    var g8q = fp_add(g4, g4)
+    var g8 = fp_add(g8q, g8q)
+    var y3 = fp_sub(fp_mul(alpha, fp_sub(b4, x3)), g8)
+    var z3 = fp_sub(fp_sub(fp_sqr(fp_add(p.y, p.z)), gamma), delta)
+    return Jac(x3, y3, z3)
+
+// jac_add uses add-2007-bl.
+dfn jac_add(p: Jac, q: Jac) -> Jac:
+    if jac_is_inf(p):
+        return q
+    if jac_is_inf(q):
+        return p
+    var z1z1 = fp_sqr(p.z)
+    var z2z2 = fp_sqr(q.z)
+    var u1 = fp_mul(p.x, z2z2)
+    var u2 = fp_mul(q.x, z1z1)
+    var s1 = fp_mul(p.y, fp_mul(q.z, z2z2))
+    var s2 = fp_mul(q.y, fp_mul(p.z, z1z1))
+    var h = fp_sub(u2, u1)
+    var rr = fp_sub(fp_add(s2, s2), fp_add(s1, s1))
+    if len(h) == 0:
+        if len(rr) == 0:
+            return jac_double(p)
+        return jac_inf()
+    var i2 = fp_add(h, h)
+    var i = fp_sqr(i2)
+    var j = fp_mul(h, i)
+    var v = fp_mul(u1, i)
+    var x3 = fp_sub(fp_sub(fp_sqr(rr), j), fp_add(v, v))
+    var y3 = fp_sub(fp_mul(rr, fp_sub(v, x3)), fp_mul(fp_add(s1, s1), j))
+    var z3 = fp_mul(fp_sub(fp_sub(fp_sqr(fp_add(p.z, q.z)), z1z1), z2z2), h)
+    return Jac(x3, y3, z3)
+
+// jac_mul is double-and-add over the bits of k.
+dfn jac_mul(k: [Int], px: [Int], py: [Int]) -> Jac:
+    var r = jac_inf()
+    var base = Jac(px, py, [1])
+    var i = len(k) * 16 - 1
+    while i >= 0:
+        r = jac_double(r)
+        if (k[i / 16] >> (i % 16)) & 1 != 0:
+            r = jac_add(r, base)
+        i = i - 1
+    return r
+
+dfn jac_affine_x(j: Jac) -> [Int]:
+    var zi = fp_inv(j.z)
+    return fp_mul(j.x, fp_sqr(zi))
+
+dfn jac_affine_y(j: Jac) -> [Int]:
+    var zi = fp_inv(j.z)
+    return fp_mul(j.y, fp_mul(fp_sqr(zi), zi))
+
+// --- key and signature parsing ---
+
+struct EcPub:
+    ok: Bool
+    x: [Int]
+    y: [Int]
+
+dfn ec_none() -> EcPub:
+    return EcPub(false, make_array(0, 0), make_array(0, 0))
+
+// ec_pub_from_spki reads an id-ecPublicKey SubjectPublicKeyInfo holding an
+// uncompressed P-256 point (0x04 || X || Y).
+dfn ec_pub_from_spki(spki: Str) -> EcPub:
+    var outer = der_next(spki, 0)
+    if not der_ok(outer):
+        return ec_none()
+    var alg = der_next(spki, outer.start)
+    var bits = der_next(spki, alg.end)
+    if not der_ok(bits):
+        return ec_none()
+    var pt = slice(spki, bits.start + 1, bits.end)
+    if len(pt) != 65 or pt[0] != 4:
+        return ec_none()
+    return EcPub(true, bi_from_bytes(slice(pt, 1, 33)), bi_from_bytes(slice(pt, 33, 65)))
+
+struct EcdsaSig:
+    ok: Bool
+    r: [Int]
+    s: [Int]
+
+dfn ecdsa_sig_parse(sig: Str) -> EcdsaSig:
+    var seq = der_next(sig, 0)
+    if not der_ok(seq):
+        return EcdsaSig(false, make_array(0, 0), make_array(0, 0))
+    var ri = der_next(sig, seq.start)
+    var si = der_next(sig, ri.end)
+    if not der_ok(ri) or not der_ok(si):
+        return EcdsaSig(false, make_array(0, 0), make_array(0, 0))
+    return EcdsaSig(true, bi_from_bytes(der_content(sig, ri)), bi_from_bytes(der_content(sig, si)))
+
+// ecdsa_verify_p256 checks r,s against the public key and the message
+// digest (SHA-256 of the signed bytes): u1 = z/s, u2 = r/s,
+// P = u1*G + u2*Q, valid when P.x mod n == r.
+dfn ecdsa_verify_p256(key: EcPub, sigDer: Str, digest: Str) -> Bool:
+    if not key.ok:
+        return false
+    var sg = ecdsa_sig_parse(sigDer)
+    if not sg.ok:
+        return false
+    var n = p256_n()
+    if len(sg.r) == 0 or len(sg.s) == 0:
+        return false
+    if bi_cmp(sg.r, n) >= 0 or bi_cmp(sg.s, n) >= 0:
+        return false
+    var z = bi_mod(bi_from_bytes(digest), n)
+    var w = fm_inv(sg.s, n)
+    var u1 = fm_mul(z, w, n)
+    var u2 = fm_mul(sg.r, w, n)
+    var p1 = jac_mul(u1, p256_gx(), p256_gy())
+    var p2 = jac_mul(u2, key.x, key.y)
+    var sum = jac_add(p1, p2)
+    if jac_is_inf(sum):
+        return false
+    var xa = jac_affine_x(sum)
+    if bi_cmp(xa, n) >= 0:
+        xa = bi_sub(xa, n)
+    return bi_cmp(xa, sg.r) == 0

@@ -1,0 +1,18 @@
+// ECDSA P-256 smoke: verify the EC fixture's self-signature.
+import "../src/crypto.velo"
+import "../src/x509.velo"
+import "../src/p256.velo"
+
+var cert = read_file("fixtures/test-ec.der")
+var x = x509_parse(cert)
+println("sigAlg " + x.sigAlg)
+var key = ec_pub_from_spki(x.spki)
+println("key ok " + str(key.ok))
+println("verify " + str(ecdsa_verify_p256(key, x.sig, sha256_raw(x.tbs))))
+var tb: [Int] = make_array(0, 0)
+var i = 0
+while i < len(x.tbs):
+    push(tb, x.tbs[i])
+    i = i + 1
+tb[10] = tb[10] ^ 1
+println("tampered " + str(ecdsa_verify_p256(key, x.sig, sha256_raw(str_from_bytes(tb)))))

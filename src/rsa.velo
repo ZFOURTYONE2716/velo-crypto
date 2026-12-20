@@ -69,6 +69,28 @@ dfn bi_mul(a: [Int], b: [Int]) -> [Int]:
         i = i + 1
     return bi_trim(c)
 
+dfn bi_add(a: [Int], b: [Int]) -> [Int]:
+    var out: [Int] = make_array(0, 0)
+    var n = len(a)
+    if len(b) > n:
+        n = len(b)
+    var carry = 0
+    var i = 0
+    while i < n:
+        var av = 0
+        var bv = 0
+        if i < len(a):
+            av = a[i]
+        if i < len(b):
+            bv = b[i]
+        var v = av + bv + carry
+        push(out, v & 65535)
+        carry = v >> 16
+        i = i + 1
+    if carry > 0:
+        push(out, carry)
+    return bi_trim(out)
+
 dfn bi_sub(a: [Int], b: [Int]) -> [Int]:
     var out: [Int] = make_array(0, 0)
     var borrow = 0
@@ -162,6 +184,19 @@ dfn bi_modexp(base: [Int], e: Int, n: [Int]) -> [Int]:
     while i >= 0:
         r = bi_mod(bi_mul(r, r), n)
         if (e >> i) & 1 != 0:
+            r = bi_mod(bi_mul(r, base), n)
+        i = i - 1
+    return r
+
+// bi_modexp_big is base^e mod n with the exponent as a limb array (needed for
+// Fermat inversion, where the exponent is a full-size prime).
+dfn bi_modexp_big(base: [Int], e: [Int], n: [Int]) -> [Int]:
+    var r: [Int] = make_array(0, 0)
+    push(r, 1)
+    var i = len(e) * 16 - 1
+    while i >= 0:
+        r = bi_mod(bi_mul(r, r), n)
+        if (e[i / 16] >> (i % 16)) & 1 != 0:
             r = bi_mod(bi_mul(r, base), n)
         i = i - 1
     return r
