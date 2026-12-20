@@ -5,6 +5,8 @@
 // SubjectPublicKeyInfo and the subject/issuer common names.
 
 import "der.velo"
+import "crypto.velo"
+import "rsa.velo"
 
 struct X509:
     ok: Bool
@@ -86,3 +88,12 @@ dfn x509_parse(cert: Str) -> X509:
 // x509_tbs_hashable is the exact TBS bytes a signature covers.
 dfn x509_tbs_hashable(x: X509) -> Str:
     return x.tbs
+
+// x509_verify_rsa checks the certificate signature against an issuer
+// SubjectPublicKeyInfo (pass x.spki for a self-signed certificate). Only
+// sha256WithRSAEncryption is accepted; other algorithms return false.
+dfn x509_verify_rsa(x: X509, issuerSpki: Str) -> Bool:
+    if not x.ok or x.sigAlg != "1.2.840.113549.1.1.11":
+        return false
+    var pk = rsa_pub_from_spki(issuerSpki)
+    return rsa_verify_pkcs1(pk, x.sig, sha256_raw(x.tbs))

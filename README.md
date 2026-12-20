@@ -42,7 +42,8 @@ var shared = cv.x25519(myPrivate, peerPublic)
 - `der` - `der_next`, `der_content`, `der_tlv`, `der_oid`, `der_small_int`
 - `x509` - `x509_parse` extracts the TBS bytes, signature algorithm/value,
   SubjectPublicKeyInfo, public key algorithm and subject/issuer CN from a
-  real certificate fixture
+  real certificate fixture; `x509_verify_rsa` checks the signature against an
+  issuer SPKI (self-signed verifies, a wrong issuer is rejected)
 - `pem` - `pem_decode`, `pem_encode` (the PEM fixture decodes to the DER
   fixture and round-trips)
 - `rsa` - `rsa_pub_from_spki`, `rsa_verify_pkcs1` (RSASSA-PKCS1-v1_5 with
