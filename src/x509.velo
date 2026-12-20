@@ -265,6 +265,11 @@ dfn x509_chain_ok(chain: [Str], host: Str, now: Int) -> Bool:
     var root = x509_parse(chain[len(chain) - 1])
     return x509_verify_rsa(root, root.spki)
 
+
+
+
+
+
 // x509_verify_chain validates chain[0] (leaf) with an optional list of
 // trusted roots: every certificate is valid at `now`, the leaf covers
 // `host`, each certificate is signed by the next, and the last one (or a
@@ -272,25 +277,23 @@ dfn x509_chain_ok(chain: [Str], host: Str, now: Int) -> Bool:
 dfn x509_verify_chain(chain: [Str], roots: [Str], host: Str, now: Int) -> Bool:
     if len(chain) == 0:
         return false
-    var leaf = x509_parse(chain[0])
-    if not x509_valid_at(leaf, now):
+    if not x509_valid_at(x509_parse(chain[0]), now):
         return false
-    if not x509_host_ok(leaf, host):
+    if not x509_host_ok(x509_parse(chain[0]), host):
         return false
-    var cur = leaf
-    var i = 1
-    while i < len(chain):
-        var up = x509_parse(chain[i])
+    var i = 0
+    while i + 1 < len(chain):
+        var up = x509_parse(chain[i + 1])
         if not x509_valid_at(up, now):
             return false
-        if not x509_verify_rsa(cur, up.spki):
+        if not x509_verify_rsa(x509_parse(chain[i]), up.spki):
             return false
-        cur = up
         i = i + 1
+    var last = x509_parse(chain[len(chain) - 1])
     var j = 0
     while j < len(roots):
         var root = x509_parse(roots[j])
-        if x509_valid_at(root, now) and x509_verify_rsa(cur, root.spki) and x509_verify_rsa(root, root.spki):
+        if x509_valid_at(root, now) and x509_verify_rsa(last, root.spki) and x509_verify_rsa(root, root.spki):
             return true
         j = j + 1
     return false
