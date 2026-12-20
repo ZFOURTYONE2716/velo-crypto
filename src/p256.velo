@@ -212,3 +212,110 @@ dfn ecdsa_verify_p256(key: EcPub, sigDer: Str, digest: Str) -> Bool:
     if bi_cmp(xa, n) >= 0:
         xa = bi_sub(xa, n)
     return bi_cmp(xa, sg.r) == 0
+
+// ec_priv_from_sec1 reads an ECPrivateKey (RFC 5915) private scalar.
+dfn ec_priv_from_sec1(der: Str) -> [Int]:
+    var outer = der_next(der, 0)
+    if not der_ok(outer) or outer.tag != 48:
+        return make_array(0, 0)
+    var pos = outer.start
+    var ver = der_next(der, pos)
+    pos = ver.end
+    var oct = der_next(der, pos)
+    if not der_ok(oct) or oct.tag != 4:
+        return make_array(0, 0)
+    return bi_from_bytes(der_content(der, oct))
+
+// ec_priv_from_pkcs8 reads a PrivateKeyInfo wrapping an ECPrivateKey.
+dfn ec_priv_from_pkcs8(der: Str) -> [Int]:
+    var outer = der_next(der, 0)
+    if not der_ok(outer) or outer.tag != 48:
+        return make_array(0, 0)
+    var pos = outer.start
+    var ver = der_next(der, pos)
+    pos = ver.end
+    var alg = der_next(der, pos)
+    pos = alg.end
+    var oct = der_next(der, pos)
+    if not der_ok(oct) or oct.tag != 4:
+        return make_array(0, 0)
+    return ec_priv_from_sec1(der_content(der, oct))
+
+// ecdsa_k is the deterministic nonce of RFC 6979 (HMAC-SHA256).
+dfn ecdsa_k(digest: Str, d: [Int]) -> [Int]:
+    var n = p256_n()
+    var x = bi_to_bytes_be(bi_mod(d, n), 32)
+    var z = bi_mod(bi_from_bytes(digest), n)
+    var hb = bi_to_bytes_be(z, 32)
+    var V = str_from_bytes(make_array(32, 1))
+    var K = str_from_bytes(make_array(32, 0))
+    K = hmac_sha256(K, V + str_from_bytes([0]) + x + hb)
+    V = hmac_sha256(K, V)
+    K = hmac_sha256(K, V + str_from_bytes([1]) + x + hb)
+    V = hmac_sha256(K, V)
+    var guard = 0
+    while guard < 16:
+        var T = ""
+        while len(T) < 32:
+            V = hmac_sha256(K, V)
+            T = T + V
+        var k = bi_mod(bi_from_bytes(T), n)
+        if len(k) > 0:
+            return k
+        K = hmac_sha256(K, V + str_from_bytes([0]))
+        V = hmac_sha256(K, V)
+        guard = guard + 1
+    return make_array(0, 0)
+
+// ecdsa_int is a minimal unsigned DER INTEGER body (with a sign byte).
+dfn ecdsa_int(x: [Int]) -> Str:
+    var be = bi_to_bytes_be(x, 33)
+    var i = 0
+    while i + 1 < len(be) and be[i] == 0:
+        i = i + 1
+    var v = slice(be, i, len(be))
+    if v[0] >= 128:
+        v = str_from_bytes([0]) + v
+    return v
+
+// ecdsa_sig_encode is SEQUENCE { INTEGER r, INTEGER s }.
+dfn ecdsa_sig_encode(r: [Int], s: [Int]) -> Str:
+    var rb = ecdsa_int(r)
+    var sb = ecdsa_int(s)
+    var body: [Int] = make_array(0, 0)
+    push(body, 2)
+    push(body, len(rb))
+    var i = 0
+    while i < len(rb):
+        push(body, rb[i])
+        i = i + 1
+    push(body, 2)
+    push(body, len(sb))
+    i = 0
+    while i < len(sb):
+        push(body, sb[i])
+        i = i + 1
+    return str_from_bytes([48, len(body)]) + str_from_bytes(body)
+
+// ecdsa_sign_p256 signs a SHA-256 digest with a P-256 private scalar
+// (deterministic k, RFC 6979). Returns a DER signature.
+dfn ecdsa_sign_p256(priv: [Int], digest: Str) -> Str:
+    var n = p256_n()
+    var d = bi_mod(priv, n)
+    if len(d) == 0:
+        return ""
+    var z = bi_mod(bi_from_bytes(digest), n)
+    var k = ecdsa_k(digest, d)
+    if len(k) == 0:
+        return ""
+    var R = jac_mul(k, p256_gx(), p256_gy())
+    if jac_is_inf(R):
+        return ""
+    var r = bi_mod(jac_affine_x(R), n)
+    if len(r) == 0:
+        return ""
+    var kinv = fm_inv(k, n)
+    var s = fm_mul(kinv, fm_add(z, fm_mul(r, d, n), n), n)
+    if len(s) == 0:
+        return ""
+    return ecdsa_sig_encode(r, s)

@@ -16,9 +16,9 @@ test vectors, so the package can be audited module by module.
 | `pkg:crypto/poly1305` | Poly1305 authenticator |
 | `pkg:crypto/aead` | ChaCha20-Poly1305 AEAD |
 | `pkg:crypto/curve25519` | X25519 key agreement |
-| `pkg:crypto/ed25519` | Ed25519 signature verification |
-| `pkg:crypto/p256` | P-256 ECDSA verification |
-| `pkg:crypto/rsa` | RSA public keys, PKCS#1 v1.5 and PSS verification |
+| `pkg:crypto/ed25519` | Ed25519 signing and verification |
+| `pkg:crypto/p256` | P-256 ECDSA signing and verification |
+| `pkg:crypto/rsa` | RSA keys, PKCS#1 v1.5 and PSS signing/verification |
 | `pkg:crypto/der` | ASN.1 DER reader |
 | `pkg:crypto/x509` | X.509 certificate reader and signature check |
 | `pkg:crypto/pem` | PEM encode/decode |
@@ -51,6 +51,21 @@ import "pkg:crypto/curve25519" as cv
 
 var publicKey = cv.x25519_base(privateKey)
 var shared = cv.x25519(privateKey, peerPublicKey)
+```
+
+Signing (keys are DER structures; PEM decoding is in `pkg:crypto/pem`):
+
+```velo
+import "pkg:crypto/ed25519" as ed
+var sig = ed.ed25519_sign(seed, message)          // 64 bytes, RFC 8032
+
+import "pkg:crypto/rsa" as rsa
+var priv = rsa.rsa_priv_from_pkcs8(pkcs8Der)
+var sig2 = rsa.rsa_sign_pkcs1(priv, sha256_raw(message))
+var sig3 = rsa.rsa_sign_pss(priv, sha256_raw(message), salt)
+
+import "pkg:crypto/p256" as ec
+var sig4 = ec.ecdsa_sign_p256(scalar, sha256_raw(message))   // DER, RFC 6979
 ```
 
 Certificates:
@@ -87,10 +102,10 @@ server's signature and Finished, and exposes `subject`, `issuer` and
 | HKDF | RFC 5869 |
 | ChaCha20, Poly1305, AEAD | RFC 8439 |
 | X25519 | RFC 7748 |
-| Ed25519 | RFC 8032 |
+| Ed25519 | RFC 8032 (verification and signing) |
 | SHA-512 | FIPS 180-4 |
-| ECDSA P-256 | NIST P-256 curve test vectors |
-| RSA | real X.509 fixture (PKCS#1 v1.5 and PSS) |
+| ECDSA P-256 | NIST P-256 curve test vectors, signatures verified by openssl |
+| RSA | real X.509 fixture (PKCS#1 v1.5 and PSS), signatures verified by openssl |
 | DER / X.509 / PEM | real certificate fixtures |
 | TLS 1.3 | `openssl s_server`, Windows, Linux x64 and ARM64 |
 

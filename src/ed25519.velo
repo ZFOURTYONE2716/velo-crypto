@@ -175,3 +175,47 @@ dfn ed25519_verify(pk: Str, msg: Str, sig: Str) -> Bool:
     var lhs = ed_mul(sScalar, ed_base(), d2)
     var rhs = ed_add(rPt.pt, ed_mul(k, a.pt, d2), d2)
     return ed_encode(lhs) == ed_encode(rhs)
+
+// ed_le32 encodes a big integer in exactly 32 little-endian bytes.
+dfn ed_le32(x: [Int]) -> Str:
+    var be = bi_to_bytes_be(x, 32)
+    var out: [Int] = make_array(0, 0)
+    var j = 31
+    while j >= 0:
+        push(out, be[j])
+        j = j - 1
+    return str_from_bytes(out)
+
+// ed_scalar_from_seed expands a seed into the clamped scalar and prefix.
+dfn ed_seed_scalar(seed: Str) -> [Int]:
+    var h = sha512(seed)
+    var ab: [Int] = make_array(0, 0)
+    var i = 0
+    while i < 32:
+        push(ab, h[i])
+        i = i + 1
+    ab[0] = ab[0] & 248
+    ab[31] = ab[31] & 127
+    ab[31] = ab[31] | 64
+    return bi_from_bytes_le(str_from_bytes(ab))
+
+// ed25519_sign signs msg with a 32-byte seed (RFC 8032 5.1.6).
+dfn ed25519_sign(seed: Str, msg: Str) -> Str:
+    if len(seed) != 32:
+        return ""
+    var h = sha512(seed)
+    var a = ed_seed_scalar(seed)
+    var prefix = slice(h, 32, 64)
+    var d2 = fe_add(ed_d(), ed_d())
+    var pkEnc = ed_encode(ed_mul(a, ed_base(), d2))
+    var r = bi_mod(bi_from_bytes_le(sha512(prefix + msg)), ed_L())
+    var rEnc = ed_encode(ed_mul(r, ed_base(), d2))
+    var k = bi_mod(bi_from_bytes_le(sha512(rEnc + pkEnc + msg)), ed_L())
+    var sv = bi_mod(bi_add(r, bi_mul(k, a)), ed_L())
+    return rEnc + ed_le32(sv)
+
+// ed25519_pubkey derives the public key from a seed.
+dfn ed25519_pubkey(seed: Str) -> Str:
+    if len(seed) != 32:
+        return ""
+    return ed_encode(ed_mul(ed_seed_scalar(seed), ed_base(), fe_add(ed_d(), ed_d())))
