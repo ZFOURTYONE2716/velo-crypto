@@ -199,7 +199,7 @@ dfn ecdsa_verify_p256(key: EcPub, sigDer: Str, digest: Str) -> Bool:
         return false
     if bi_cmp(sg.r, n) >= 0 or bi_cmp(sg.s, n) >= 0:
         return false
-    var z = bi_mod(bi_from_bytes(digest), n)
+    var z = ecdsa_z(digest)
     var w = fm_inv(sg.s, n)
     var u1 = fm_mul(z, w, n)
     var u2 = fm_mul(sg.r, w, n)
@@ -240,6 +240,13 @@ dfn ec_priv_from_pkcs8(der: Str) -> [Int]:
     if not der_ok(oct) or oct.tag != 4:
         return make_array(0, 0)
     return ec_priv_from_sec1(der_content(der, oct))
+
+// ecdsa_z is the digest as a scalar: the leftmost 256 bits, mod n.
+dfn ecdsa_z(digest: Str) -> [Int]:
+    var dg = digest
+    if len(dg) > 32:
+        dg = slice(dg, 0, 32)
+    return bi_mod(bi_from_bytes(dg), p256_n())
 
 // ecdsa_k is the deterministic nonce of RFC 6979 (HMAC-SHA256).
 dfn ecdsa_k(digest: Str, d: [Int]) -> [Int]:
@@ -304,7 +311,7 @@ dfn ecdsa_sign_p256(priv: [Int], digest: Str) -> Str:
     var d = bi_mod(priv, n)
     if len(d) == 0:
         return ""
-    var z = bi_mod(bi_from_bytes(digest), n)
+    var z = ecdsa_z(digest)
     var k = ecdsa_k(digest, d)
     if len(k) == 0:
         return ""

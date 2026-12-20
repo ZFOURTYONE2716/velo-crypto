@@ -142,3 +142,47 @@ dfn sha512_hex(msg: Str) -> Str:
         out = out + slice(digits, d[i] / 16, d[i] / 16 + 1) + slice(digits, d[i] % 16, d[i] % 16 + 1)
         i = i + 1
     return out
+
+// sha384_h is the SHA-384 initial state (FIPS 180-4).
+dfn sha384_h() -> [Int]:
+    return [
+        -3766243637369397544, 7105036623409894663, -7973340178411365097, 1526699215303891257,
+        7436329637833083697, -8163818279084223215, -2662702644619276377, 5167115440072839076,
+    ]
+
+// sha384_raw is the raw 48-byte SHA-384 digest (SHA-512 core, truncated).
+dfn sha384_raw(msg: Str) -> Str:
+    var h = sha384_h()
+    var n = len(msg)
+    var padded = ((n + 17 + 127) / 128) * 128
+    var buf: [Int] = make_array(0, 0)
+    var i = 0
+    while i < n:
+        push(buf, msg[i])
+        i = i + 1
+    push(buf, 128)
+    while len(buf) < padded - 16:
+        push(buf, 0)
+    var bits = n * 8
+    i = 0
+    while i < 8:
+        push(buf, 0)
+        i = i + 1
+    i = 7
+    while i >= 0:
+        push(buf, (bits >> (i * 8)) & 255)
+        i = i - 1
+    var off = 0
+    while off < padded:
+        sha512_compress(h, str_from_bytes(slice(buf, off, off + 128)))
+        off = off + 128
+    var out: [Int] = make_array(0, 0)
+    i = 0
+    while i < 6:
+        var v = h[i]
+        var sh = 7
+        while sh >= 0:
+            push(out, (v >> (sh * 8)) & 255)
+            sh = sh - 1
+        i = i + 1
+    return str_from_bytes(out)

@@ -8,6 +8,8 @@
 import "der.velo"
 import "crypto.velo"
 import "rsa.velo"
+import "p256.velo"
+import "sha512.velo"
 
 struct X509:
     ok: Bool
@@ -190,6 +192,21 @@ dfn x509_tbs_hashable(x: X509) -> Str:
 // x509_verify_rsa checks the certificate signature against an issuer
 // SubjectPublicKeyInfo (pass x.spki for a self-signed certificate). Only
 // sha256WithRSAEncryption is accepted; other algorithms return false.
+// x509_verify checks x's signature against the issuer SPKI, dispatching on
+// the signature algorithm: RSA PKCS#1 v1.5 or ECDSA P-256, SHA-256/384.
+dfn x509_verify(x: X509, issuerSpki: Str) -> Bool:
+    if not x.ok:
+        return false
+    if x.sigAlg == "1.2.840.113549.1.1.11":
+        return rsa_verify_pkcs1(rsa_pub_from_spki(issuerSpki), x.sig, sha256_raw(x.tbs))
+    if x.sigAlg == "1.2.840.113549.1.1.12":
+        return rsa_verify_pkcs1(rsa_pub_from_spki(issuerSpki), x.sig, sha384_raw(x.tbs))
+    if x.sigAlg == "1.2.840.10045.4.3.2":
+        return ecdsa_verify_p256(ec_pub_from_spki(issuerSpki), x.sig, sha256_raw(x.tbs))
+    if x.sigAlg == "1.2.840.10045.4.3.3":
+        return ecdsa_verify_p256(ec_pub_from_spki(issuerSpki), x.sig, sha384_raw(x.tbs))
+    return false
+
 dfn x509_verify_rsa(x: X509, issuerSpki: Str) -> Bool:
     if not x.ok or x.sigAlg != "1.2.840.113549.1.1.11":
         return false
@@ -259,11 +276,11 @@ dfn x509_chain_ok(chain: [Str], host: Str, now: Int) -> Bool:
         var up = x509_parse(chain[i + 1])
         if not x509_valid_at(up, now):
             return false
-        if not x509_verify_rsa(cur, up.spki):
+        if not x509_verify(cur, up.spki):
             return false
         i = i + 1
     var root = x509_parse(chain[len(chain) - 1])
-    return x509_verify_rsa(root, root.spki)
+    return x509_verify(root, root.spki)
 
 
 
@@ -286,14 +303,14 @@ dfn x509_verify_chain(chain: [Str], roots: [Str], host: Str, now: Int) -> Bool:
         var up = x509_parse(chain[i + 1])
         if not x509_valid_at(up, now):
             return false
-        if not x509_verify_rsa(x509_parse(chain[i]), up.spki):
+        if not x509_verify(x509_parse(chain[i]), up.spki):
             return false
         i = i + 1
     var last = x509_parse(chain[len(chain) - 1])
     var j = 0
     while j < len(roots):
         var root = x509_parse(roots[j])
-        if x509_valid_at(root, now) and x509_verify_rsa(last, root.spki) and x509_verify_rsa(root, root.spki):
+        if root.ok and root.subject == last.issuer and x509_valid_at(root, now) and x509_verify(last, root.spki):
             return true
         j = j + 1
     return false

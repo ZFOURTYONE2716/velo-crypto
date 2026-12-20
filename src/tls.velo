@@ -363,6 +363,8 @@ dfn tls_client_handshake(fd: Int, host: Str) -> TlsResult:
                             else:
                                 push(certs, slice(mbody, cp + 3, cp + 3 + cl2))
                                 cp = cp + 3 + cl2
+                                if cp + 2 <= cend:
+                                    cp = cp + 2 + tls_get16(mbody, cp)
                         if len(certs) > 0:
                             cert = x509_parse(certs[0])
                         tls_app(transcript, msg)
