@@ -16,6 +16,7 @@ The package is modular - import only what you need:
 | `pkg:crypto/der` | ASN.1 DER reader |
 | `pkg:crypto/x509` | X.509 certificate reader |
 | `pkg:crypto/rsa` | RSA public key + PKCS#1 v1.5 verify |
+| `pkg:crypto/pem` | PEM encode/decode |
 
 ```velo
 import "pkg:crypto" as c
@@ -42,6 +43,8 @@ var shared = cv.x25519(myPrivate, peerPublic)
 - `x509` - `x509_parse` extracts the TBS bytes, signature algorithm/value,
   SubjectPublicKeyInfo, public key algorithm and subject/issuer CN from a
   real certificate fixture
+- `pem` - `pem_decode`, `pem_encode` (the PEM fixture decodes to the DER
+  fixture and round-trips)
 - `rsa` - `rsa_pub_from_spki`, `rsa_verify_pkcs1` (RSASSA-PKCS1-v1_5 with
   SHA-256): the fixture verifies, and a tampered TBS or signature is
   rejected
@@ -55,7 +58,7 @@ TLS is built in layers; each layer is independently testable:
      X25519
    - next: AES-GCM, Ed25519/ECDSA P-256 verify,
      RSA PKCS#1 v1.5/PSS verify (most certificates are RSA today)
-2. **Encoding**: DER reader and X.509 certificate parsing done; PEM next.
+2. **Encoding**: DER reader, X.509 certificate parsing and PEM done.
    Signature verification started (RSA PKCS#1 v1.5 + SHA-256 works on the
    fixture); ECDSA P-256 and Ed25519 are next.
 3. **TLS 1.3 handshake** (RFC 8446): ClientHello/ServerHello, key schedule

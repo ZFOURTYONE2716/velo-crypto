@@ -1,0 +1,10 @@
+// PEM smoke: the PEM fixture decodes to the DER fixture and re-encodes.
+import "../src/pem.velo"
+
+var der = read_file("fixtures/test-rsa.der")
+var pem = read_file("fixtures/test-rsa.pem")
+var dec = pem_decode(pem, "CERTIFICATE")
+println("matches der " + str(dec == der))
+var re = pem_encode(der, "CERTIFICATE")
+println("round trip " + str(pem_decode(re, "CERTIFICATE") == der))
+println("missing label [" + pem_decode(pem, "PRIVATE KEY") + "]")
