@@ -1,0 +1,15 @@
+// X.509 chain smoke: CA -> leaf with SAN and validity checks.
+import "../src/x509.velo"
+
+var ca = read_file("fixtures/ca.der")
+var leaf = read_file("fixtures/leaf.der")
+var now = 1797800000
+var x = x509_parse(leaf)
+println("subject " + x.subject + " issuer " + x.issuer)
+println("notBefore " + str(x.notBefore) + " notAfter " + str(x.notAfter))
+println("san0 " + x.san[0] + " san1 " + x.san[1])
+println("chain ok " + str(x509_chain_ok([leaf, ca], "example.test", now)))
+println("wildcard " + str(x509_host_ok(x, "www.example.test")))
+println("wrong host " + str(x509_host_ok(x, "evil.test")))
+println("expired " + str(x509_chain_ok([leaf, ca], "example.test", 0)))
+println("bad chain order " + str(x509_chain_ok([ca, leaf], "example.test", now)))

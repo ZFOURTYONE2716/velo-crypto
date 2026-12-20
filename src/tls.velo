@@ -41,9 +41,10 @@ struct TlsResult:
     skey: Str
     siv: Str
     sseq: Int
+    chain: [Str]
 
 dfn tls_fail(stage: Int) -> TlsResult:
-    return TlsResult(false, stage, "", "", "", false, false, "", "", 0, "", "", 0)
+    return TlsResult(false, stage, "", "", "", false, false, "", "", 0, "", "", 0, make_array(0, ""))
 
 // --- byte helpers ---
 
@@ -312,6 +313,7 @@ dfn tls_client_handshake(fd: Int, host: Str) -> TlsResult:
     var sseq = 0
     var hsBuf: [Int] = make_array(0, 0)
     var cert = x509_none()
+    var certs: [Str] = make_array(0, "")
     var cvOk = false
     var finOk = false
     var gotFin = false
@@ -342,9 +344,21 @@ dfn tls_client_handshake(fd: Int, host: Str) -> TlsResult:
                         // Certificate: context<1> list<3> (cert<3> ext<2>)*
                         var ctxLen = mbody[0]
                         var listAt = 1 + ctxLen
-                        var certLen = tls_get24(mbody, listAt + 3)
-                        var certDer = slice(mbody, listAt + 6, listAt + 6 + certLen)
-                        cert = x509_parse(certDer)
+                        var listLen = tls_get24(mbody, listAt)
+                        var cp = listAt + 3
+                        var cend = cp + listLen
+                        if cend > len(mbody):
+                            cend = len(mbody)
+                        certs = make_array(0, "")
+                        while cp + 3 <= cend:
+                            var cl2 = tls_get24(mbody, cp)
+                            if cp + 3 + cl2 > cend:
+                                cp = cend
+                            else:
+                                push(certs, slice(mbody, cp + 3, cp + 3 + cl2))
+                                cp = cp + 3 + cl2
+                        if len(certs) > 0:
+                            cert = x509_parse(certs[0])
                         tls_app(transcript, msg)
                     if mt == 15:
                         var thBefore = sha256_raw(str_from_bytes(transcript))
@@ -403,4 +417,29 @@ dfn tls_client_handshake(fd: Int, host: Str) -> TlsResult:
     var skeyA = tls_expand_label(sap, "key", "", 32)
     var sivA = tls_expand_label(sap, "iv", "", 12)
     var ok = cvOk and finOk
-    return TlsResult(ok, 5, cert.subject, cert.issuer, cert.spki, cvOk, finOk, ckeyA, civA, 0, skeyA, sivA, 0)
+    return TlsResult(ok, 5, cert.subject, cert.issuer, cert.spki, cvOk, finOk, ckeyA, civA, 0, skeyA, sivA, 0, certs)
+
+// tls_app_write sends application data and returns the advanced state.
+dfn tls_app_write(fd: Int, r: TlsResult, data: Str) -> TlsResult:
+    tls_write(fd, tls_encrypt(r.ckey, r.civ, r.cseq, 23, data))
+    return TlsResult(r.ok, r.stage, r.subject, r.issuer, r.certSpki, r.cvOk, r.finOk, r.ckey, r.civ, r.cseq + 1, r.skey, r.siv, r.sseq, r.chain)
+
+struct TlsApp:
+    data: Str
+    closed: Bool
+    next: TlsResult
+
+// tls_app_read reads one record of application data.
+dfn tls_app_read(fd: Int, r: TlsResult) -> TlsApp:
+    var rec = tls_read_record(fd)
+    if rec.typ == 0 or rec.typ == 21:
+        return TlsApp("", true, r)
+    if rec.typ != 23:
+        return TlsApp("", false, r)
+    var inner = tls_decrypt(r.skey, r.siv, r.sseq, rec.hdr, rec.data)
+    var next = TlsResult(r.ok, r.stage, r.subject, r.issuer, r.certSpki, r.cvOk, r.finOk, r.ckey, r.civ, r.cseq, r.skey, r.siv, r.sseq + 1, r.chain)
+    if inner.typ == 23:
+        return TlsApp(inner.data, false, next)
+    if inner.typ == 21:
+        return TlsApp("", true, next)
+    return TlsApp("", false, next)

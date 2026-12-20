@@ -2,7 +2,8 @@
 //
 // It extracts what a TLS handshake needs to verify a chain: the signed
 // TBSCertificate bytes, the signature algorithm and value, the
-// SubjectPublicKeyInfo and the subject/issuer common names.
+// SubjectPublicKeyInfo, the subject/issuer common names, the validity window
+// and the subject alternative names.
 
 import "der.velo"
 import "crypto.velo"
@@ -18,9 +19,56 @@ struct X509:
     sig: Str        // signature bits
     subject: Str    // CN, "" if absent
     issuer: Str     // CN, "" if absent
+    notBefore: Int  // epoch seconds
+    notAfter: Int   // epoch seconds
+    san: [Str]      // dNSName subject alternative names
 
 dfn x509_none() -> X509:
-    return X509(false, "", "", "", "", "", "", "", "")
+    return X509(false, "", "", "", "", "", "", "", "", 0, 0, make_array(0, ""))
+
+// x509_2 reads two decimal digits.
+dfn x509_2(s: Str, at: Int) -> Int:
+    if at + 1 >= len(s):
+        return 0
+    return (s[at] - 48) * 10 + (s[at + 1] - 48)
+
+// x509_days is days since 1970-01-01 (Hinnant's civil algorithm).
+dfn x509_days(y: Int, m: Int, d: Int) -> Int:
+    var yy = y
+    if m <= 2:
+        yy = yy - 1
+    var era = yy / 400
+    if yy < 0 and yy % 400 != 0:
+        era = era - 1
+    var yoe = yy - era * 400
+    var mp = m + 9
+    if m > 2:
+        mp = m - 3
+    var doy = (153 * mp + 2) / 5 + d - 1
+    var doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    return era * 146097 + doe - 719468
+
+// x509_epoch parses UTCTime ("YYMMDDHHMMSSZ") or GeneralizedTime
+// ("YYYYMMDDHHMMSSZ") content into epoch seconds.
+dfn x509_epoch(s: Str) -> Int:
+    var y = 0
+    var at = 0
+    if len(s) >= 15:
+        y = x509_2(s, 0) * 100 + x509_2(s, 2)
+        at = 4
+    else:
+        y = x509_2(s, 0)
+        if y < 50:
+            y = y + 2000
+        else:
+            y = y + 1900
+        at = 2
+    var mo = x509_2(s, at)
+    var d = x509_2(s, at + 2)
+    var hh = x509_2(s, at + 4)
+    var mi = x509_2(s, at + 6)
+    var ss = x509_2(s, at + 8)
+    return x509_days(y, mo, d) * 86400 + hh * 3600 + mi * 60 + ss
 
 // x509_cn finds the common name (OID 2.5.4.3) in an RDNSequence.
 dfn x509_cn(cert: Str, name: Der) -> Str:
@@ -38,6 +86,36 @@ dfn x509_cn(cert: Str, name: Der) -> Str:
                     return der_content(cert, val)
         pos = rdn.end
     return ""
+
+// x509_san parses the subjectAltName extension ([3] extensions, OID
+// 2.5.29.17) and collects dNSName entries.
+dfn x509_san(cert: Str, ext: Der) -> [Str]:
+    var out: [Str] = make_array(0, "")
+    // [3] wraps a single SEQUENCE OF Extension.
+    var wrap = der_next(cert, ext.start)
+    if not der_ok(wrap):
+        return out
+    var pos = wrap.start
+    while pos < wrap.end:
+        var e = der_next(cert, pos)
+        if not der_ok(e):
+            return out
+        var oid = der_next(cert, e.start)
+        var val = der_next(cert, oid.end)
+        if der_ok(val) and val.tag == 4 and der_oid(cert, oid) == "2.5.29.17":
+            var octets = der_content(cert, val)
+            var seq = der_next(octets, 0)
+            var at = seq.start
+            while at < seq.end:
+                var gn = der_next(octets, at)
+                if not der_ok(gn):
+                    at = seq.end
+                else:
+                    if gn.tag == 130:
+                        push(out, der_content(octets, gn))
+                    at = gn.end
+        pos = e.end
+    return out
 
 dfn x509_parse(cert: Str) -> X509:
     var outer = der_next(cert, 0)
@@ -57,7 +135,8 @@ dfn x509_parse(cert: Str) -> X509:
     if der_ok(sigBits):
         sig = slice(cert, sigBits.start + 1, sigBits.end)
     // TBSCertificate children: [0] version, serial, signature, issuer,
-    // validity, subject, subjectPublicKeyInfo, ...
+    // validity, subject, subjectPublicKeyInfo, [1]/[2] unique ids, [3]
+    // extensions.
     var tpos = tbs.start
     var first = der_next(cert, tpos)
     if der_ok(first) and first.tag == 160:
@@ -72,6 +151,25 @@ dfn x509_parse(cert: Str) -> X509:
     var subj = der_next(cert, tpos)
     tpos = subj.end
     var spki = der_next(cert, tpos)
+    tpos = spki.end
+    var notBefore = 0
+    var notAfter = 0
+    if der_ok(val):
+        var nb = der_next(cert, val.start)
+        var na = der_next(cert, nb.end)
+        if der_ok(nb):
+            notBefore = x509_epoch(der_content(cert, nb))
+        if der_ok(na):
+            notAfter = x509_epoch(der_content(cert, na))
+    var san: [Str] = make_array(0, "")
+    while tpos < tbs.end:
+        var item = der_next(cert, tpos)
+        if not der_ok(item):
+            tpos = tbs.end
+        else:
+            if item.tag == 163:
+                san = x509_san(cert, item)
+            tpos = item.end
     var pubAlg = ""
     var pubKey = ""
     if der_ok(spki):
@@ -83,7 +181,7 @@ dfn x509_parse(cert: Str) -> X509:
             var bits = der_next(cert, a1.end)
             if der_ok(bits):
                 pubKey = slice(cert, bits.start + 1, bits.end)
-    return X509(true, der_tlv(cert, tbs), sigAlg, der_tlv(cert, spki), pubAlg, pubKey, sig, x509_cn(cert, subj), x509_cn(cert, iss))
+    return X509(true, der_tlv(cert, tbs), sigAlg, der_tlv(cert, spki), pubAlg, pubKey, sig, x509_cn(cert, subj), x509_cn(cert, iss), notBefore, notAfter, san)
 
 // x509_tbs_hashable is the exact TBS bytes a signature covers.
 dfn x509_tbs_hashable(x: X509) -> Str:
@@ -97,3 +195,102 @@ dfn x509_verify_rsa(x: X509, issuerSpki: Str) -> Bool:
         return false
     var pk = rsa_pub_from_spki(issuerSpki)
     return rsa_verify_pkcs1(pk, x.sig, sha256_raw(x.tbs))
+
+// x509_valid_at checks the validity window (epoch seconds).
+dfn x509_valid_at(x: X509, now: Int) -> Bool:
+    if not x.ok:
+        return false
+    return now >= x.notBefore and now <= x.notAfter
+
+// x509_host_ok matches host against the dNSName SANs, allowing one leading
+// wildcard label ("*.example.com" matches "www.example.com").
+dfn x509_host_ok(x: X509, host: Str) -> Bool:
+    var want = ""
+    var i = 0
+    while i < len(host):
+        var ch = host[i]
+        if ch >= 65 and ch <= 90:
+            ch = ch + 32
+        want = want + str_from_bytes([ch])
+        i = i + 1
+    i = 0
+    while i < len(x.san):
+        var name = x.san[i]
+        var low = ""
+        var j = 0
+        while j < len(name):
+            var ch2 = name[j]
+            if ch2 >= 65 and ch2 <= 90:
+                ch2 = ch2 + 32
+            low = low + str_from_bytes([ch2])
+            j = j + 1
+        if low == want:
+            return true
+        if len(low) > 2 and low[0] == 42 and low[1] == 46:
+            // *.suffix matches exactly one label
+            var rest = slice(want, 0, len(want))
+            var dot = -1
+            var q = 0
+            while q < len(rest):
+                if rest[q] == 46:
+                    dot = q
+                    q = len(rest)
+                q = q + 1
+            if dot >= 0 and slice(rest, dot, len(rest)) == slice(low, 1, len(low)):
+                return true
+        i = i + 1
+    return false
+
+// x509_chain_ok verifies chain[0] (leaf) up to chain[n-1] (root): every
+// certificate is valid at `now`, the leaf covers `host`, each certificate is
+// signed by the next, and the root is self-signed. Trusting the root is the
+// caller's decision (compare its subject or SPKI with a trust store).
+dfn x509_chain_ok(chain: [Str], host: Str, now: Int) -> Bool:
+    if len(chain) == 0:
+        return false
+    var leaf = x509_parse(chain[0])
+    if not x509_valid_at(leaf, now):
+        return false
+    if not x509_host_ok(leaf, host):
+        return false
+    var i = 0
+    while i + 1 < len(chain):
+        var cur = x509_parse(chain[i])
+        var up = x509_parse(chain[i + 1])
+        if not x509_valid_at(up, now):
+            return false
+        if not x509_verify_rsa(cur, up.spki):
+            return false
+        i = i + 1
+    var root = x509_parse(chain[len(chain) - 1])
+    return x509_verify_rsa(root, root.spki)
+
+// x509_verify_chain validates chain[0] (leaf) with an optional list of
+// trusted roots: every certificate is valid at `now`, the leaf covers
+// `host`, each certificate is signed by the next, and the last one (or a
+// root from the trust store) signs it and is itself self-signed.
+dfn x509_verify_chain(chain: [Str], roots: [Str], host: Str, now: Int) -> Bool:
+    if len(chain) == 0:
+        return false
+    var leaf = x509_parse(chain[0])
+    if not x509_valid_at(leaf, now):
+        return false
+    if not x509_host_ok(leaf, host):
+        return false
+    var cur = leaf
+    var i = 1
+    while i < len(chain):
+        var up = x509_parse(chain[i])
+        if not x509_valid_at(up, now):
+            return false
+        if not x509_verify_rsa(cur, up.spki):
+            return false
+        cur = up
+        i = i + 1
+    var j = 0
+    while j < len(roots):
+        var root = x509_parse(roots[j])
+        if x509_valid_at(root, now) and x509_verify_rsa(cur, root.spki) and x509_verify_rsa(root, root.spki):
+            return true
+        j = j + 1
+    return false
