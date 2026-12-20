@@ -14,6 +14,7 @@ test vectors, so the package can be audited module by module.
 | `pkg:crypto/sha512` | SHA-512 |
 | `pkg:crypto/chacha` | ChaCha20 stream cipher |
 | `pkg:crypto/poly1305` | Poly1305 authenticator |
+| `pkg:crypto/aes` | AES-128 block encryption and AES-GCM (seal/open) |
 | `pkg:crypto/aead` | ChaCha20-Poly1305 AEAD |
 | `pkg:crypto/curve25519` | X25519 key agreement |
 | `pkg:crypto/ed25519` | Ed25519 signing and verification |
@@ -22,7 +23,7 @@ test vectors, so the package can be audited module by module.
 | `pkg:crypto/der` | ASN.1 DER reader |
 | `pkg:crypto/x509` | X.509 certificate reader and signature check |
 | `pkg:crypto/pem` | PEM encode/decode |
-| `pkg:crypto/tls` | TLS 1.3 client and server handshake |
+| `pkg:crypto/tls` | TLS 1.3 client and server handshake (ChaCha20-Poly1305 and AES-128-GCM) |
 
 ## Usage
 

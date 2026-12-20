@@ -26,6 +26,7 @@ import "std:rand" as rnd
 import "std:rand" as rnd
 
 const TLS_CS_CHACHA = 4867      // 0x1303
+const TLS_CS_AES = 4865         // 0x1301
 const TLS_GROUP_X25519 = 29    // 0x001d
 
 struct TlsResult:
@@ -173,8 +174,9 @@ dfn tls_client_hello(host: Str, pk: Str, sessionId: Str) -> Str:
     tls_app(body, rnd.srand_bytes(rng, 32))
     push(body, len(sessionId))
     tls_app(body, sessionId)
-    tls_app(body, tls_u16(2))
+    tls_app(body, tls_u16(4))
     tls_app(body, tls_u16(TLS_CS_CHACHA))
+    tls_app(body, tls_u16(TLS_CS_AES))
     push(body, 1)
     push(body, 0)
     var ext: [Int] = make_array(0, 0)
@@ -294,7 +296,7 @@ dfn tls_client_handshake(fd: Int, host: Str) -> TlsResult:
     var sh = tls_parse_server_hello(shData)
     if not sh.ok:
         return tls_fail(2)
-    if sh.cipher != TLS_CS_CHACHA:
+    if sh.cipher != TLS_CS_CHACHA and sh.cipher != TLS_CS_AES:
         return tls_fail(3)
     tls_app(transcript, slice(shRaw, 0, 4 + tls_get24(shRaw, 1)))
     var th1 = sha256_raw(str_from_bytes(transcript))
@@ -306,9 +308,12 @@ dfn tls_client_handshake(fd: Int, host: Str) -> TlsResult:
     var hs = hkdf_extract(derived, ecdhe)
     var chs = tls_derive_secret(hs, "c hs traffic", th1)
     var shs = tls_derive_secret(hs, "s hs traffic", th1)
-    var ckey = tls_expand_label(chs, "key", "", 32)
+    var keyLen = 32
+    if sh.cipher == TLS_CS_AES:
+        keyLen = 16
+    var ckey = tls_expand_label(chs, "key", "", keyLen)
     var civ = tls_expand_label(chs, "iv", "", 12)
-    var skey = tls_expand_label(shs, "key", "", 32)
+    var skey = tls_expand_label(shs, "key", "", keyLen)
     var siv = tls_expand_label(shs, "iv", "", 12)
     // server flight
     var sseq = 0
@@ -413,9 +418,9 @@ dfn tls_client_handshake(fd: Int, host: Str) -> TlsResult:
     var master = hkdf_extract(tls_derive_secret(hs, "derived", sha256_raw("")), zeros)
     var cap = tls_derive_secret(master, "c ap traffic", thCf)
     var sap = tls_derive_secret(master, "s ap traffic", thCf)
-    var ckeyA = tls_expand_label(cap, "key", "", 32)
+    var ckeyA = tls_expand_label(cap, "key", "", keyLen)
     var civA = tls_expand_label(cap, "iv", "", 12)
-    var skeyA = tls_expand_label(sap, "key", "", 32)
+    var skeyA = tls_expand_label(sap, "key", "", keyLen)
     var sivA = tls_expand_label(sap, "iv", "", 12)
     var ok = cvOk and finOk
     return TlsResult(ok, 5, cert.subject, cert.issuer, cert.spki, cvOk, finOk, ckeyA, civA, 0, skeyA, sivA, 0, certs)
@@ -480,6 +485,17 @@ dfn tls_server_handshake(fd: Int, cert: TlsSrvCert) -> TlsSrvResult:
     var sessionId = slice(ch, pos + 1, pos + 1 + sidLen)
     pos = pos + 1 + sidLen
     var csLen = tls_get16(ch, pos)
+    var csPos = pos + 2
+    var csEnd = csPos + csLen
+    var offerChacha = false
+    var offerAes = false
+    while csPos + 2 <= csEnd:
+        var cs = tls_get16(ch, csPos)
+        if cs == TLS_CS_CHACHA:
+            offerChacha = true
+        if cs == TLS_CS_AES:
+            offerAes = true
+        csPos = csPos + 2
     pos = pos + 2 + csLen
     pos = pos + 1 + ch[pos]
     if pos + 2 > len(ch):
@@ -516,6 +532,14 @@ dfn tls_server_handshake(fd: Int, cert: TlsSrvCert) -> TlsSrvResult:
         pos = pos + 4 + el
     if not sawTls13 or len(clientShare) != 32:
         return tls_srv_fail(2)
+    var chosen = 0
+    if offerChacha:
+        chosen = TLS_CS_CHACHA
+    else:
+        if offerAes:
+            chosen = TLS_CS_AES
+    if chosen == 0:
+        return tls_srv_fail(2)
     var serverPriv = rnd.srand_bytes(rnd.srand_new(), 32)
     var serverPub = x25519_base(serverPriv)
     var ecdhe = x25519(serverPriv, clientShare)
@@ -525,7 +549,7 @@ dfn tls_server_handshake(fd: Int, cert: TlsSrvCert) -> TlsSrvResult:
     tls_app(body, rnd.srand_bytes(rnd.srand_new(), 32))
     push(body, len(sessionId))
     tls_app(body, sessionId)
-    tls_app(body, tls_u16(4867))
+    tls_app(body, tls_u16(chosen))
     push(body, 0)
     var ext: [Int] = make_array(0, 0)
     tls_app(ext, tls_u16(43))
@@ -550,9 +574,12 @@ dfn tls_server_handshake(fd: Int, cert: TlsSrvCert) -> TlsSrvResult:
     var hs = hkdf_extract(tls_derive_secret(early, "derived", sha256_raw("")), ecdhe)
     var shs = tls_derive_secret(hs, "s hs traffic", th1)
     var chs = tls_derive_secret(hs, "c hs traffic", th1)
-    var skey = tls_expand_label(shs, "key", "", 32)
+    var keyLen = 32
+    if chosen == TLS_CS_AES:
+        keyLen = 16
+    var skey = tls_expand_label(shs, "key", "", keyLen)
     var siv = tls_expand_label(shs, "iv", "", 12)
-    var ckey = tls_expand_label(chs, "key", "", 32)
+    var ckey = tls_expand_label(chs, "key", "", keyLen)
     var civ = tls_expand_label(chs, "iv", "", 12)
     var sfin = tls_expand_label(shs, "finished", "", 32)
     var cfin = tls_expand_label(chs, "finished", "", 32)
@@ -603,7 +630,7 @@ dfn tls_server_handshake(fd: Int, cert: TlsSrvCert) -> TlsSrvResult:
     var master = hkdf_extract(tls_derive_secret(hs, "derived", sha256_raw("")), zeros)
     var cap = tls_derive_secret(master, "c ap traffic", thCf)
     var sap = tls_derive_secret(master, "s ap traffic", thCf)
-    return TlsSrvResult(true, 5, finOk, tls_expand_label(cap, "key", "", 32), tls_expand_label(cap, "iv", "", 12), tls_expand_label(sap, "key", "", 32), tls_expand_label(sap, "iv", "", 12))
+    return TlsSrvResult(true, 5, finOk, tls_expand_label(cap, "key", "", keyLen), tls_expand_label(cap, "iv", "", 12), tls_expand_label(sap, "key", "", keyLen), tls_expand_label(sap, "iv", "", 12))
 
 struct TlsSrvApp:
     data: Str

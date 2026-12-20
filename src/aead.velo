@@ -1,6 +1,7 @@
 // ChaCha20-Poly1305 AEAD (RFC 8439 2.8), pure Velo.
 
 import "crypto.velo"
+import "aes.velo"
 import "chacha.velo"
 import "poly1305.velo"
 
@@ -43,14 +44,19 @@ dfn aead_tag(key: Str, nonce: Str, aad: Str, ct: Str) -> Str:
         sh = sh + 1
     return poly1305(otk, str_from_bytes(mac))
 
-// aead_seal encrypts pt and appends the 16-byte tag.
+// aead_seal encrypts pt and appends the 16-byte tag. The cipher follows
+// the key length: 16 bytes is AES-128-GCM, anything else ChaCha20-Poly1305.
 dfn aead_seal(key: Str, nonce: Str, aad: Str, pt: Str) -> Str:
+    if len(key) == 16:
+        return aes_gcm_seal(key, nonce, aad, pt)
     var ct = chacha20_xor(key, nonce, 1, pt)
     return ct + aead_tag(key, nonce, aad, ct)
 
 // aead_open verifies and decrypts; "" means the tag did not match (or the
-// input was too short).
+// input was malformed).
 dfn aead_open(key: Str, nonce: Str, aad: Str, sealed: Str) -> Str:
+    if len(key) == 16:
+        return aes_gcm_open(key, nonce, aad, sealed)
     if len(sealed) < 16:
         return ""
     var ct = slice(sealed, 0, len(sealed) - 16)
