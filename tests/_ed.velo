@@ -1,0 +1,7 @@
+import "../src/crypto.velo"
+import "../src/ed25519.velo"
+
+var e = bi_shr(bi_sub(ed_p(), [1]), 2)
+println("e " + crypto_hex(bi_to_bytes_be(e, 32)))
+println("p " + crypto_hex(bi_to_bytes_be(ed_p(), 32)))
+println("sqrtm1 " + crypto_hex(fe_to_bytes(ed_sqrtm1())))

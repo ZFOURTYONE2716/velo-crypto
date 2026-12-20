@@ -29,6 +29,18 @@ dfn bi_from_bytes(s: Str) -> [Int]:
         push(out, s[0])
     return bi_trim(out)
 
+// bi_from_bytes_le is the little-endian form (Ed25519 scalars and field
+// elements use it).
+dfn bi_from_bytes_le(s: Str) -> [Int]:
+    var out: [Int] = make_array(0, 0)
+    var i = 0
+    while i + 1 < len(s):
+        push(out, s[i] | (s[i + 1] << 8))
+        i = i + 2
+    if i < len(s):
+        push(out, s[i])
+    return bi_trim(out)
+
 dfn bi_to_bytes(a: [Int], k: Int) -> Str:
     var out: [Int] = make_array(0, 0)
     var i = 0

@@ -1,0 +1,177 @@
+// Ed25519 signature verification (RFC 8032), pure Velo.
+//
+// Field arithmetic is shared with curve25519.velo (16 limbs base 2^16);
+// SHA-512 lives in sha512.velo. Points use extended coordinates
+// (X, Y, Z, T) with a = -1.
+//
+//   var ok = ed25519_verify(pub32, msg, sig64)
+
+import "crypto.velo"
+import "curve25519.velo"
+import "sha512.velo"
+import "rsa.velo"
+
+// ed_p is p = 2^255-19 as base-2^16 limbs (fe_p_limb is shared with
+// curve25519.velo).
+dfn ed_p() -> [Int]:
+    var out: [Int] = make_array(0, 0)
+    var i = 0
+    while i < 16:
+        push(out, fe_p_limb(i))
+        i = i + 1
+    return out
+
+// bi_shr is a big-integer right shift by k bits.
+dfn bi_shr(a: [Int], k: Int) -> [Int]:
+    var limb = k / 16
+    var bit = k % 16
+    var out: [Int] = make_array(0, 0)
+    var i = limb
+    while i < len(a):
+        var v = a[i] >> bit
+        if bit != 0 and i + 1 < len(a):
+            v = v | ((a[i + 1] << (16 - bit)) & 65535)
+        push(out, v)
+        i = i + 1
+    return bi_trim(out)
+
+// ed_d is the curve constant -121665/121666 mod p.
+dfn ed_d() -> [Int]:
+    var num = fe_sub(fe_zero(), fe_small(121665))
+    return fe_mul(num, fe_inv(fe_small(121666)))
+
+// ed_sqrtm1 is 2^((p-1)/4), a square root of -1.
+dfn ed_sqrtm1() -> [Int]:
+    var e = bi_shr(bi_sub(ed_p(), [1]), 2)
+    return bi_modexp_big([2], e, ed_p())
+
+struct EdPt:
+    x: [Int]
+    y: [Int]
+    z: [Int]
+    t: [Int]
+
+dfn ed_identity() -> EdPt:
+    return EdPt(fe_zero(), fe_one(), fe_one(), fe_zero())
+
+// ed_add is add-2008-hwcd (a = -1); d2 is 2*d mod p.
+dfn ed_add(p1: EdPt, p2: EdPt, d2: [Int]) -> EdPt:
+    var a = fe_mul(fe_sub(p1.y, p1.x), fe_sub(p2.y, p2.x))
+    var b = fe_mul(fe_add(p1.y, p1.x), fe_add(p2.y, p2.x))
+    var c = fe_mul(fe_mul(p1.t, p2.t), d2)
+    var dd = fe_mul(fe_mul(p1.z, p2.z), fe_small(2))
+    var e = fe_sub(b, a)
+    var f = fe_sub(dd, c)
+    var gg = fe_add(dd, c)
+    var h = fe_add(b, a)
+    return EdPt(fe_mul(e, f), fe_mul(gg, h), fe_mul(f, gg), fe_mul(e, h))
+
+// ed_double is dbl-2008-hwcd (a = -1).
+dfn ed_double(p: EdPt) -> EdPt:
+    var a = fe_sqr(p.x)
+    var b = fe_sqr(p.y)
+    var c = fe_add(fe_sqr(p.z), fe_sqr(p.z))
+    var dd = fe_sub(fe_zero(), a)
+    var e = fe_sub(fe_sub(fe_sqr(fe_add(p.x, p.y)), a), b)
+    var gg = fe_add(dd, b)
+    var f = fe_sub(gg, c)
+    var h = fe_sub(dd, b)
+    return EdPt(fe_mul(e, f), fe_mul(gg, h), fe_mul(f, gg), fe_mul(e, h))
+
+// ed_mul is double-and-add over the bits of k.
+dfn ed_mul(k: [Int], base: EdPt, d2: [Int]) -> EdPt:
+    var r = ed_identity()
+    var i = len(k) * 16 - 1
+    while i >= 0:
+        r = ed_double(r)
+        if (k[i / 16] >> (i % 16)) & 1 != 0:
+            r = ed_add(r, base, d2)
+        i = i - 1
+    return r
+
+dfn fe_is_odd(a: [Int]) -> Int:
+    if len(a) == 0:
+        return 0
+    return a[0] & 1
+
+dfn ed_encode(p: EdPt) -> Str:
+    var zi = fe_inv(p.z)
+    var x = fe_mul(p.x, zi)
+    var y = fe_mul(p.y, zi)
+    var yb = fe_to_bytes(y)
+    var b: [Int] = make_array(0, 0)
+    var i = 0
+    while i < 32:
+        push(b, yb[i])
+        i = i + 1
+    b[31] = b[31] | (fe_is_odd(x) << 7)
+    return str_from_bytes(b)
+
+struct EdDec:
+    ok: Bool
+    pt: EdPt
+
+// ed_decompress recovers the point from its 32-byte encoding:
+// x = sqrt((y^2-1)/(d*y^2+1)), choosing the root with the encoded sign.
+dfn ed_decompress(enc: Str) -> EdDec:
+    var none = EdDec(false, ed_identity())
+    if len(enc) < 32:
+        return none
+    var yb: [Int] = make_array(0, 0)
+    var i = 0
+    while i < 32:
+        push(yb, enc[i])
+        i = i + 1
+    var sign = yb[31] >> 7
+    yb[31] = yb[31] & 127
+    var y = fe_from_bytes(str_from_bytes(yb))
+    var yy = fe_sqr(y)
+    var u = fe_sub(yy, fe_one())
+    var v = fe_add(fe_mul(ed_d(), yy), fe_one())
+    var v3 = fe_mul(fe_sqr(v), v)
+    var v7 = fe_mul(fe_mul(v3, v3), v)
+    var e = bi_shr(bi_sub(ed_p(), fe_small(5)), 3)
+    var x = fe_mul(fe_mul(u, v3), bi_modexp_big(fe_mul(u, v7), e, ed_p()))
+    if bi_cmp(fe_mul(v, fe_sqr(x)), u) != 0:
+        x = fe_mul(x, ed_sqrtm1())
+        if bi_cmp(fe_mul(v, fe_sqr(x)), u) != 0:
+            return none
+    if fe_is_odd(x) != sign:
+        x = fe_sub(fe_zero(), x)
+    return EdDec(true, EdPt(x, y, fe_one(), fe_mul(x, y)))
+
+// ed_base is the standard generator (encoded as y = 4/5 with x even).
+dfn ed_base() -> EdPt:
+    var b: [Int] = make_array(0, 0)
+    push(b, 88)
+    var i = 0
+    while i < 31:
+        push(b, 102)
+        i = i + 1
+    var d = ed_decompress(str_from_bytes(b))
+    return d.pt
+
+// ed_L is the order of the base point.
+dfn ed_L() -> [Int]:
+    return bi_from_bytes(crypto_hex_decode("1000000000000000000000000000000014def9dea2f79cd65812631a5cf5d3ed"))
+
+// ed25519_verify checks sig64 over msg with the 32-byte public key:
+// [S]B == R + [SHA-512(R || A || M)]A.
+dfn ed25519_verify(pk: Str, msg: Str, sig: Str) -> Bool:
+    if len(pk) != 32 or len(sig) != 64:
+        return false
+    var rEnc = slice(sig, 0, 32)
+    var sScalar = bi_from_bytes_le(slice(sig, 32, 64))
+    if bi_cmp(sScalar, ed_L()) >= 0:
+        return false
+    var a = ed_decompress(pk)
+    if not a.ok:
+        return false
+    var rPt = ed_decompress(rEnc)
+    if not rPt.ok:
+        return false
+    var k = bi_from_bytes_le(sha512(rEnc + pk + msg))
+    var d2 = fe_add(ed_d(), ed_d())
+    var lhs = ed_mul(sScalar, ed_base(), d2)
+    var rhs = ed_add(rPt.pt, ed_mul(k, a.pt, d2), d2)
+    return ed_encode(lhs) == ed_encode(rhs)
