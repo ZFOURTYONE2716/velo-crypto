@@ -22,7 +22,7 @@ test vectors, so the package can be audited module by module.
 | `pkg:crypto/der` | ASN.1 DER reader |
 | `pkg:crypto/x509` | X.509 certificate reader and signature check |
 | `pkg:crypto/pem` | PEM encode/decode |
-| `pkg:crypto/tls` | TLS 1.3 client handshake |
+| `pkg:crypto/tls` | TLS 1.3 client and server handshake |
 
 ## Usage
 
@@ -94,6 +94,20 @@ Certificate **trust** is the caller's decision: the handshake verifies the
 server's signature and Finished, and exposes `subject`, `issuer` and
 `certSpki` for a trust store check.
 
+Serving TLS (x25519 key share, RSA-PSS CertificateVerify):
+
+```velo
+import "pkg:crypto/tls" as tls
+
+var cert = tls.TlsSrvCert([leafDer], rsaPriv)
+var srv = net_listen(443)
+var fd = net_accept(srv)
+var r = tls.tls_server_handshake(fd, cert)
+if r.ok and r.clientFinOk:
+    // r.ckey/r.civ read from the client, r.skey/r.siv write to it
+    println("handshake complete")
+```
+
 ## Correctness
 
 | area | vectors |
@@ -107,7 +121,7 @@ server's signature and Finished, and exposes `subject`, `issuer` and
 | ECDSA P-256 | NIST P-256 curve test vectors, signatures verified by openssl |
 | RSA | real X.509 fixture (PKCS#1 v1.5 and PSS), signatures verified by openssl |
 | DER / X.509 / PEM | real certificate fixtures |
-| TLS 1.3 | `openssl s_server`, Windows, Linux x64 and ARM64 |
+| TLS 1.3 | `openssl s_server` (client) and `openssl s_client` (server), Windows, Linux x64 and ARM64 |
 
 Negative cases are covered too: tampered ciphertext, wrong AAD, modified
 certificate data and invalid signatures are all rejected.

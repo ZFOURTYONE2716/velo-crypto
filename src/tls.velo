@@ -23,6 +23,7 @@ import "p256.velo"
 import "ed25519.velo"
 import "std:net" as net
 import "std:rand" as rnd
+import "std:rand" as rnd
 
 const TLS_CS_CHACHA = 4867      // 0x1303
 const TLS_GROUP_X25519 = 29    // 0x001d
@@ -443,3 +444,163 @@ dfn tls_app_read(fd: Int, r: TlsResult) -> TlsApp:
     if inner.typ == 21:
         return TlsApp("", true, next)
     return TlsApp("", false, next)
+
+// --- server handshake ---
+//
+// Scope: TLS_CHACHA20_POLY1305_SHA256, x25519 key share, RSA-PSS
+// CertificateVerify (rsa_pss_rsae_sha256), no client certificate, no PSK.
+// The caller supplies the certificate chain (leaf first) and its private key.
+
+struct TlsSrvCert:
+    chain: [Str]
+    rsa: RsaPriv
+
+struct TlsSrvResult:
+    ok: Bool
+    stage: Int
+    clientFinOk: Bool
+    ckey: Str
+    civ: Str
+    skey: Str
+    siv: Str
+
+dfn tls_srv_fail(stage: Int) -> TlsSrvResult:
+    return TlsSrvResult(false, stage, false, "", "", "", "")
+
+// tls_server_handshake answers one client on an accepted socket.
+dfn tls_server_handshake(fd: Int, cert: TlsSrvCert) -> TlsSrvResult:
+    var rec = tls_read_record(fd)
+    if rec.typ != 22 or len(rec.data) < 44:
+        return tls_srv_fail(1)
+    var ch = rec.data
+    var transcript: [Int] = make_array(0, 0)
+    tls_app(transcript, ch)
+    var pos = 4 + 2 + 32   // handshake header, legacy_version, random
+    var sidLen = ch[pos]
+    var sessionId = slice(ch, pos + 1, pos + 1 + sidLen)
+    pos = pos + 1 + sidLen
+    var csLen = tls_get16(ch, pos)
+    pos = pos + 2 + csLen
+    pos = pos + 1 + ch[pos]
+    if pos + 2 > len(ch):
+        return tls_srv_fail(2)
+    var extEnd = pos + 2 + tls_get16(ch, pos)
+    pos = pos + 2
+    if extEnd > len(ch):
+        extEnd = len(ch)
+    var clientShare = ""
+    var sawTls13 = false
+    var pskModes = ""
+    while pos + 4 <= extEnd:
+        var et = tls_get16(ch, pos)
+        var el = tls_get16(ch, pos + 2)
+        var d0 = pos + 4
+        if et == 43 and el >= 3:
+            var ll = ch[d0]
+            var q = d0 + 1
+            while q + 2 <= d0 + 1 + ll:
+                if tls_get16(ch, q) == 772:
+                    sawTls13 = true
+                q = q + 2
+        if et == 45:
+            pskModes = crypto_hex(slice(ch, d0 + 1, d0 + 1 + ch[d0]))
+        if et == 51 and len(clientShare) == 0:
+            var q = d0 + 2
+            var qe = d0 + tls_get16(ch, d0)
+            while q + 4 <= qe:
+                var grp = tls_get16(ch, q)
+                var kl = tls_get16(ch, q + 2)
+                if grp == 29 and kl == 32:
+                    clientShare = slice(ch, q + 4, q + 4 + kl)
+                q = q + 4 + kl
+        pos = pos + 4 + el
+    if not sawTls13 or len(clientShare) != 32:
+        return tls_srv_fail(2)
+    var serverPriv = rnd.srand_bytes(rnd.srand_new(), 32)
+    var serverPub = x25519_base(serverPriv)
+    var ecdhe = x25519(serverPriv, clientShare)
+    // ServerHello: supported_versions + key_share
+    var body: [Int] = make_array(0, 0)
+    tls_app(body, str_from_bytes([3, 3]))
+    tls_app(body, rnd.srand_bytes(rnd.srand_new(), 32))
+    push(body, len(sessionId))
+    tls_app(body, sessionId)
+    tls_app(body, tls_u16(4867))
+    push(body, 0)
+    var ext: [Int] = make_array(0, 0)
+    tls_app(ext, tls_u16(43))
+    tls_app(ext, tls_u16(2))
+    tls_app(ext, tls_u16(772))
+    var ks: [Int] = make_array(0, 0)
+    tls_app(ks, tls_u16(29))
+    tls_app(ks, tls_u16(len(serverPub)))
+    tls_app(ks, serverPub)
+    tls_app(ext, tls_u16(51))
+    tls_app(ext, tls_u16(len(ks)))
+    tls_app(ext, str_from_bytes(ks))
+    tls_app(body, tls_u16(len(ext)))
+    tls_app(body, str_from_bytes(ext))
+    var sh = str_from_bytes([2]) + tls_u24(len(body)) + str_from_bytes(body)
+    tls_write(fd, tls_rec_hdr(22, len(sh)) + sh)
+    tls_app(transcript, sh)
+    // key schedule
+    var zeros = str_from_bytes(make_array(32, 0))
+    var th1 = sha256_raw(str_from_bytes(transcript))
+    var early = hkdf_extract(zeros, zeros)
+    var hs = hkdf_extract(tls_derive_secret(early, "derived", sha256_raw("")), ecdhe)
+    var shs = tls_derive_secret(hs, "s hs traffic", th1)
+    var chs = tls_derive_secret(hs, "c hs traffic", th1)
+    var skey = tls_expand_label(shs, "key", "", 32)
+    var siv = tls_expand_label(shs, "iv", "", 12)
+    var ckey = tls_expand_label(chs, "key", "", 32)
+    var civ = tls_expand_label(chs, "iv", "", 12)
+    var sfin = tls_expand_label(shs, "finished", "", 32)
+    var cfin = tls_expand_label(chs, "finished", "", 32)
+    // EncryptedExtensions (empty)
+    var eeMsg = str_from_bytes([8, 0, 0, 2, 0, 0])
+    tls_write(fd, tls_encrypt(skey, siv, 0, 22, eeMsg))
+    tls_app(transcript, eeMsg)
+    // Certificate
+    var clist: [Int] = make_array(0, 0)
+    var ci = 0
+    while ci < len(cert.chain):
+        tls_app(clist, tls_u24(len(cert.chain[ci])))
+        tls_app(clist, cert.chain[ci])
+        tls_app(clist, tls_u16(0))   // empty per-certificate extensions
+        ci = ci + 1
+    var cbody: [Int] = make_array(0, 0)
+    push(cbody, 0)
+    tls_app(cbody, tls_u24(len(clist)))
+    tls_app(cbody, str_from_bytes(clist))
+    var certMsg = str_from_bytes([11]) + tls_u24(len(cbody)) + str_from_bytes(cbody)
+    tls_write(fd, tls_encrypt(skey, siv, 1, 22, certMsg))
+    tls_app(transcript, certMsg)
+    // CertificateVerify: RSA-PSS over the context string + transcript
+    var thCv = sha256_raw(str_from_bytes(transcript))
+    var signed = str_from_bytes(make_array(64, 32)) + "TLS 1.3, server CertificateVerify" + str_from_bytes([0]) + thCv
+    var sig = rsa_sign_pss(cert.rsa, sha256_raw(signed), rnd.srand_bytes(rnd.srand_new(), 32))
+    var cvb: [Int] = make_array(0, 0)
+    tls_app(cvb, tls_u16(0x0804))
+    tls_app(cvb, tls_u16(len(sig)))
+    tls_app(cvb, sig)
+    var cvMsg = str_from_bytes([15]) + tls_u24(len(cvb)) + str_from_bytes(cvb)
+    tls_write(fd, tls_encrypt(skey, siv, 2, 22, cvMsg))
+    tls_app(transcript, cvMsg)
+    // Finished
+    var thSf = sha256_raw(str_from_bytes(transcript))
+    var finMsg = str_from_bytes([20, 0, 0, 32]) + hmac_sha256(sfin, thSf)
+    tls_write(fd, tls_encrypt(skey, siv, 3, 22, finMsg))
+    tls_app(transcript, finMsg)
+    // the client Finished covers the transcript through ours
+    var thCf = sha256_raw(str_from_bytes(transcript))
+    var crec = tls_read_record(fd)
+    if crec.typ == 20:
+        crec = tls_read_record(fd)
+    if crec.typ != 23:
+        return tls_srv_fail(3)
+    var inner = tls_decrypt(ckey, civ, 0, crec.hdr, crec.data)
+    var finOk = len(inner.data) == 36 and inner.data[0] == 20 and slice(inner.data, 4, 36) == hmac_sha256(cfin, thCf)
+    var master = hkdf_extract(tls_derive_secret(hs, "derived", sha256_raw("")), zeros)
+    var cap = tls_derive_secret(master, "c ap traffic", thSf)
+    var sap = tls_derive_secret(master, "s ap traffic", thSf)
+    return TlsSrvResult(true, 5, finOk, tls_expand_label(cap, "key", "", 32), tls_expand_label(cap, "iv", "", 12), tls_expand_label(sap, "key", "", 32), tls_expand_label(sap, "iv", "", 12))
