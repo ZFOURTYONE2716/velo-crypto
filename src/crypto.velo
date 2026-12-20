@@ -1,0 +1,105 @@
+// Velocode crypto package: pure-Velo primitives for TLS and HTTPS.
+//
+// Modular by design - import only what you need:
+//   pkg:crypto              hex helpers, SHA-256, HMAC, HKDF
+//   pkg:crypto/chacha       ChaCha20 stream cipher
+//   pkg:crypto/poly1305     Poly1305 authenticator
+//   pkg:crypto/aead         ChaCha20-Poly1305 AEAD
+//   pkg:crypto/curve25519   X25519 key agreement
+//
+// No external dependency and no compiler intrinsic beyond the standard
+// library: SHA-256 comes from std:hash, the rest is implemented here and
+// checked against RFC test vectors (see tests/).
+
+import "std:hash" as hash
+
+dfn crypto_hex_digit(c: Int) -> Int:
+    if c >= 48 and c <= 57:
+        return c - 48
+    if c >= 97 and c <= 102:
+        return c - 87
+    if c >= 65 and c <= 70:
+        return c - 55
+    return 0 - 1
+
+// crypto_hex_decode turns "0a1f" into bytes; an odd length or a bad digit
+// yields "".
+dfn crypto_hex_decode(s: Str) -> Str:
+    if len(s) % 2 != 0:
+        return ""
+    var out: [Int] = make_array(0, 0)
+    var i = 0
+    while i < len(s):
+        var hi = crypto_hex_digit(s[i])
+        var lo = crypto_hex_digit(s[i + 1])
+        if hi < 0 or lo < 0:
+            return ""
+        push(out, hi * 16 + lo)
+        i = i + 2
+    return str_from_bytes(out)
+
+// crypto_hex is the inverse (lowercase), handy for comparing with RFC
+// vectors in tests.
+dfn crypto_hex(s: Str) -> Str:
+    var digits = "0123456789abcdef"
+    var out = ""
+    var i = 0
+    while i < len(s):
+        out = out + slice(digits, s[i] / 16, s[i] / 16 + 1) + slice(digits, s[i] % 16, s[i] % 16 + 1)
+        i = i + 1
+    return out
+
+// le32 loads a little-endian 32-bit word (byte helpers shared by the
+// cipher modules).
+dfn le32(s: Str, at: Int) -> Int:
+    return s[at] | (s[at + 1] << 8) | (s[at + 2] << 16) | (s[at + 3] << 24)
+
+// sha256_raw is std:hash's SHA-256 with the hex encoding undone.
+dfn sha256_raw(s: Str) -> Str:
+    return crypto_hex_decode(hash.sha256_hex(s))
+
+const SHA256_BLOCK = 64
+
+// hmac_sha256 is HMAC (RFC 2104) over SHA-256.
+dfn hmac_sha256(key: Str, msg: Str) -> Str:
+    var k = key
+    if len(k) > SHA256_BLOCK:
+        k = sha256_raw(k)
+    var ipad: [Int] = make_array(0, 0)
+    var opad: [Int] = make_array(0, 0)
+    var i = 0
+    while i < SHA256_BLOCK:
+        var c = 0
+        if i < len(k):
+            c = k[i]
+        push(ipad, c ^ 54)
+        push(opad, c ^ 92)
+        i = i + 1
+    var inner = sha256_raw(str_from_bytes(ipad) + msg)
+    return sha256_raw(str_from_bytes(opad) + inner)
+
+// hkdf_extract is HKDF-Extract (RFC 5869): PRK = HMAC(salt, IKM). An empty
+// salt means a zero salt of hash length, as the RFC specifies.
+dfn hkdf_extract(salt: Str, ikm: Str) -> Str:
+    var s = salt
+    if len(s) == 0:
+        s = str_from_bytes(make_array(32, 0))
+    return hmac_sha256(s, ikm)
+
+// hkdf_expand derives n bytes from a PRK: T(i) = HMAC(PRK, T(i-1) | info | i).
+dfn hkdf_expand(prk: Str, info: Str, n: Int) -> Str:
+    var out: [Int] = make_array(0, 0)
+    var t = ""
+    var counter = 1
+    while len(out) < n:
+        t = hmac_sha256(prk, t + info + str_from_bytes([counter & 255]))
+        var i = 0
+        while i < len(t) and len(out) < n:
+            push(out, t[i])
+            i = i + 1
+        counter = counter + 1
+    return str_from_bytes(out)
+
+// hkdf is extract+expand in one call (TLS 1.3 key schedule uses this).
+dfn hkdf(salt: Str, ikm: Str, info: Str, n: Int) -> Str:
+    return hkdf_expand(hkdf_extract(salt, ikm), info, n)

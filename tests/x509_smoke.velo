@@ -1,0 +1,16 @@
+// X.509 smoke: parse the RSA self-signed fixture and check the fields the
+// TLS handshake needs.
+import "../src/der.velo"
+import "../src/x509.velo"
+
+var cert = read_file("fixtures/test-rsa.der")
+println("len " + str(len(cert)))
+var x = x509_parse(cert)
+println("ok " + str(x.ok))
+println("sigAlg " + x.sigAlg)
+println("pubAlg " + x.pubAlg)
+println("subject " + x.subject)
+println("issuer " + x.issuer)
+println("tbs " + str(len(x.tbs)) + " spki " + str(len(x.spki)) + " sig " + str(len(x.sig)) + " key " + str(len(x.pubKey)))
+println("tbs is sequence " + str(x.tbs[0] == 48))
+println("tbs within cert " + str(len(x.tbs) < len(cert)))

@@ -1,0 +1,88 @@
+// Minimal X.509 certificate reader (RFC 5280), pure Velo on top of der.velo.
+//
+// It extracts what a TLS handshake needs to verify a chain: the signed
+// TBSCertificate bytes, the signature algorithm and value, the
+// SubjectPublicKeyInfo and the subject/issuer common names.
+
+import "der.velo"
+
+struct X509:
+    ok: Bool
+    tbs: Str        // DER of the TBSCertificate (the signed bytes)
+    sigAlg: Str     // dotted OID
+    spki: Str       // DER of SubjectPublicKeyInfo
+    pubAlg: Str     // dotted OID of the public key algorithm
+    pubKey: Str     // the key bits (BIT STRING without the unused-bits byte)
+    sig: Str        // signature bits
+    subject: Str    // CN, "" if absent
+    issuer: Str     // CN, "" if absent
+
+dfn x509_none() -> X509:
+    return X509(false, "", "", "", "", "", "", "", "")
+
+// x509_cn finds the common name (OID 2.5.4.3) in an RDNSequence.
+dfn x509_cn(cert: Str, name: Der) -> Str:
+    var pos = name.start
+    while pos < name.end:
+        var rdn = der_next(cert, pos)
+        if not der_ok(rdn):
+            return ""
+        var seq = der_next(cert, rdn.start)
+        if der_ok(seq):
+            var oid = der_next(cert, seq.start)
+            if der_ok(oid):
+                var val = der_next(cert, oid.end)
+                if der_ok(val) and der_oid(cert, oid) == "2.5.4.3":
+                    return der_content(cert, val)
+        pos = rdn.end
+    return ""
+
+dfn x509_parse(cert: Str) -> X509:
+    var outer = der_next(cert, 0)
+    if not der_ok(outer) or outer.tag != 48:
+        return x509_none()
+    var tbs = der_next(cert, outer.start)
+    if not der_ok(tbs):
+        return x509_none()
+    var alg = der_next(cert, tbs.end)
+    var sigBits = der_next(cert, alg.end)
+    var sigAlg = ""
+    if der_ok(alg):
+        var ao = der_next(cert, alg.start)
+        if der_ok(ao):
+            sigAlg = der_oid(cert, ao)
+    var sig = ""
+    if der_ok(sigBits):
+        sig = slice(cert, sigBits.start + 1, sigBits.end)
+    // TBSCertificate children: [0] version, serial, signature, issuer,
+    // validity, subject, subjectPublicKeyInfo, ...
+    var tpos = tbs.start
+    var first = der_next(cert, tpos)
+    if der_ok(first) and first.tag == 160:
+        first = der_next(cert, first.end)
+    tpos = first.end
+    var sa = der_next(cert, tpos)
+    tpos = sa.end
+    var iss = der_next(cert, tpos)
+    tpos = iss.end
+    var val = der_next(cert, tpos)
+    tpos = val.end
+    var subj = der_next(cert, tpos)
+    tpos = subj.end
+    var spki = der_next(cert, tpos)
+    var pubAlg = ""
+    var pubKey = ""
+    if der_ok(spki):
+        var a1 = der_next(cert, spki.start)
+        if der_ok(a1):
+            var po = der_next(cert, a1.start)
+            if der_ok(po):
+                pubAlg = der_oid(cert, po)
+            var bits = der_next(cert, a1.end)
+            if der_ok(bits):
+                pubKey = slice(cert, bits.start + 1, bits.end)
+    return X509(true, der_tlv(cert, tbs), sigAlg, der_tlv(cert, spki), pubAlg, pubKey, sig, x509_cn(cert, subj), x509_cn(cert, iss))
+
+// x509_tbs_hashable is the exact TBS bytes a signature covers.
+dfn x509_tbs_hashable(x: X509) -> Str:
+    return x.tbs

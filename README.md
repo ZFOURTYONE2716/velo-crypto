@@ -1,0 +1,77 @@
+# crypto (Velocode package)
+
+Pure-Velo cryptographic primitives for TLS/HTTPS - no external dependency,
+no compiler intrinsic beyond the standard library. `pkg:http` imports this
+package for its TLS transport; the plaintext path stays independent.
+
+The package is modular - import only what you need:
+
+| module | contents |
+|---|---|
+| `pkg:crypto` | hex helpers, SHA-256, HMAC, HKDF |
+| `pkg:crypto/chacha` | ChaCha20 stream cipher |
+| `pkg:crypto/poly1305` | Poly1305 authenticator |
+| `pkg:crypto/aead` | ChaCha20-Poly1305 AEAD |
+| `pkg:crypto/curve25519` | X25519 key agreement |
+| `pkg:crypto/der` | ASN.1 DER reader |
+| `pkg:crypto/x509` | X.509 certificate reader |
+
+```velo
+import "pkg:crypto" as c
+import "pkg:crypto/aead" as aead
+import "pkg:crypto/curve25519" as cv
+
+var mac = c.hmac_sha256(key, message)
+var subkey = c.hkdf(salt, ikm, info, 32)
+var sealed = aead.aead_seal(key, nonce, aad, plaintext)
+var shared = cv.x25519(myPrivate, peerPublic)
+```
+
+## Implemented and vector-tested
+
+- `crypto` - `sha256_raw` (via `std:hash`), `hmac_sha256` (RFC 4231),
+  `hkdf`/`hkdf_extract`/`hkdf_expand` (RFC 5869), `crypto_hex`,
+  `crypto_hex_decode`
+- `chacha` - `chacha_block`, `chacha20_xor` (RFC 8439 2.3.2)
+- `poly1305` - `poly1305` (RFC 8439 2.5.2)
+- `aead` - `aead_seal`, `aead_open`, `aead_tag`, `crypto_eq` (round trip,
+  wrong-AAD and tampered-ciphertext rejection)
+- `curve25519` - `x25519`, `x25519_base` (RFC 7748 5.2 and 6.1 vectors)
+- `der` - `der_next`, `der_content`, `der_tlv`, `der_oid`, `der_small_int`
+- `x509` - `x509_parse` extracts the TBS bytes, signature algorithm/value,
+  SubjectPublicKeyInfo, public key algorithm and subject/issuer CN from a
+  real certificate fixture (parsing only - signature *verification* is next)
+
+## Roadmap to TLS
+
+TLS is built in layers; each layer is independently testable:
+
+1. **Primitives** (this package)
+   - done: SHA-256, HMAC, HKDF, ChaCha20, Poly1305, ChaCha20-Poly1305,
+     X25519
+   - next: AES-GCM, Ed25519/ECDSA P-256 verify,
+     RSA PKCS#1 v1.5/PSS verify (most certificates are RSA today)
+2. **Encoding**: DER reader and X.509 certificate parsing done; PEM and
+   signature verification are next.
+3. **TLS 1.3 handshake** (RFC 8446): ClientHello/ServerHello, key schedule
+   (HKDF is already here), record protection, certificate validation.
+4. **Transport integration**: `pkg:http` gets `https_get`/`https_serve`
+   behind an explicit `tls` flag; nothing in the HTTP codec changes.
+
+Start with TLS 1.3 (simpler handshake than 1.2) and x25519 +
+ChaCha20-Poly1305 + Ed25519/Ecdsa-P256 for verification; add RSA and
+AES-GCM when the first real certificate requires it.
+
+## Porting references (license-safe)
+
+These are permissive and safe to port with attribution:
+
+- RFC 7748/8439/8446/5869/4231 - algorithm text and test vectors.
+- BearSSL (MIT) - compact TLS/ECC reference.
+- mbedTLS (Apache-2.0).
+- Go `crypto/*` (BSD-3-Clause).
+- TweetNaCl (public domain) and curve25519-donna (BSD).
+
+Avoid GPL/AGPL sources (e.g. wolfSSL's GPL branch) and keep the license
+notice of anything ported. The vectors above are the ground truth: a port is
+correct only when it reproduces them.

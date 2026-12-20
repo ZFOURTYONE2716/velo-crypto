@@ -1,0 +1,60 @@
+// ChaCha20-Poly1305 AEAD (RFC 8439 2.8), pure Velo.
+
+import "crypto.velo"
+import "chacha.velo"
+import "poly1305.velo"
+
+// crypto_eq compares without an early exit (tag checks).
+dfn crypto_eq(a: Str, b: Str) -> Bool:
+    if len(a) != len(b):
+        return false
+    var diff = 0
+    var i = 0
+    while i < len(a):
+        diff = diff | (a[i] ^ b[i])
+        i = i + 1
+    return diff == 0
+
+// aead_tag computes the Poly1305 tag over aad and ciphertext.
+dfn aead_tag(key: Str, nonce: Str, aad: Str, ct: Str) -> Str:
+    var otk = slice(chacha_block(key, nonce, 0), 0, 32)
+    var mac: [Int] = make_array(0, 0)
+    var i = 0
+    while i < len(aad):
+        push(mac, aad[i])
+        i = i + 1
+    while len(mac) % 16 != 0:
+        push(mac, 0)
+    i = 0
+    while i < len(ct):
+        push(mac, ct[i])
+        i = i + 1
+    while len(mac) % 16 != 0:
+        push(mac, 0)
+    var la = len(aad)
+    var lc = len(ct)
+    var sh = 0
+    while sh < 8:
+        push(mac, (la >> (sh * 8)) & 255)
+        sh = sh + 1
+    sh = 0
+    while sh < 8:
+        push(mac, (lc >> (sh * 8)) & 255)
+        sh = sh + 1
+    return poly1305(otk, str_from_bytes(mac))
+
+// aead_seal encrypts pt and appends the 16-byte tag.
+dfn aead_seal(key: Str, nonce: Str, aad: Str, pt: Str) -> Str:
+    var ct = chacha20_xor(key, nonce, 1, pt)
+    return ct + aead_tag(key, nonce, aad, ct)
+
+// aead_open verifies and decrypts; "" means the tag did not match (or the
+// input was too short).
+dfn aead_open(key: Str, nonce: Str, aad: Str, sealed: Str) -> Str:
+    if len(sealed) < 16:
+        return ""
+    var ct = slice(sealed, 0, len(sealed) - 16)
+    var tag = slice(sealed, len(sealed) - 16, len(sealed))
+    if not crypto_eq(aead_tag(key, nonce, aad, ct), tag):
+        return ""
+    return chacha20_xor(key, nonce, 1, ct)
