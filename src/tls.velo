@@ -604,3 +604,27 @@ dfn tls_server_handshake(fd: Int, cert: TlsSrvCert) -> TlsSrvResult:
     var cap = tls_derive_secret(master, "c ap traffic", thSf)
     var sap = tls_derive_secret(master, "s ap traffic", thSf)
     return TlsSrvResult(true, 5, finOk, tls_expand_label(cap, "key", "", 32), tls_expand_label(cap, "iv", "", 12), tls_expand_label(sap, "key", "", 32), tls_expand_label(sap, "iv", "", 12))
+
+struct TlsSrvApp:
+    data: Str
+    closed: Bool
+    sseq: Int
+
+// tls_srv_app_read reads one application record from the client.
+dfn tls_srv_app_read(fd: Int, r: TlsSrvResult, sseq: Int) -> TlsSrvApp:
+    var rec = tls_read_record(fd)
+    if rec.typ == 0 or rec.typ == 21:
+        return TlsSrvApp("", true, sseq)
+    if rec.typ != 23:
+        return TlsSrvApp("", false, sseq)
+    var inner = tls_decrypt(r.ckey, r.civ, sseq, rec.hdr, rec.data)
+    if inner.typ == 23:
+        return TlsSrvApp(inner.data, false, sseq + 1)
+    if inner.typ == 21:
+        return TlsSrvApp("", true, sseq + 1)
+    return TlsSrvApp("", false, sseq + 1)
+
+// tls_srv_app_write sends application data and returns the next sequence.
+dfn tls_srv_app_write(fd: Int, r: TlsSrvResult, cseq: Int, data: Str) -> Int:
+    tls_write(fd, tls_encrypt(r.skey, r.siv, cseq, 23, data))
+    return cseq + 1
