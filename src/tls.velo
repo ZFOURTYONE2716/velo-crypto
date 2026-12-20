@@ -601,8 +601,8 @@ dfn tls_server_handshake(fd: Int, cert: TlsSrvCert) -> TlsSrvResult:
     var inner = tls_decrypt(ckey, civ, 0, crec.hdr, crec.data)
     var finOk = len(inner.data) == 36 and inner.data[0] == 20 and slice(inner.data, 4, 36) == hmac_sha256(cfin, thCf)
     var master = hkdf_extract(tls_derive_secret(hs, "derived", sha256_raw("")), zeros)
-    var cap = tls_derive_secret(master, "c ap traffic", thSf)
-    var sap = tls_derive_secret(master, "s ap traffic", thSf)
+    var cap = tls_derive_secret(master, "c ap traffic", thCf)
+    var sap = tls_derive_secret(master, "s ap traffic", thCf)
     return TlsSrvResult(true, 5, finOk, tls_expand_label(cap, "key", "", 32), tls_expand_label(cap, "iv", "", 12), tls_expand_label(sap, "key", "", 32), tls_expand_label(sap, "iv", "", 12))
 
 struct TlsSrvApp:

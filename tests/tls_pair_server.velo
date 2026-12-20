@@ -1,0 +1,19 @@
+import "../src/crypto.velo"
+import "../src/der.velo"
+import "../src/pem.velo"
+import "../src/rsa.velo"
+import "../src/tls.velo"
+import "std:net" as net
+
+var key = rsa_priv_from_pkcs8(pem_decode(read_file("fixtures/leaf-key.pem"), "PRIVATE KEY"))
+var cert = TlsSrvCert([read_file("fixtures/leaf.der")], key)
+var srv = net.net_listen(19450)
+println("ready")
+var fd = net.net_accept(srv)
+var r = tls_server_handshake(fd, cert)
+println("hs " + str(r.ok) + " cfin " + str(r.clientFinOk))
+var app = tls_srv_app_read(fd, r, 0)
+println("app len " + str(len(app.data)) + " closed " + str(app.closed))
+println("data [" + app.data + "]")
+net.net_close(fd)
+net.net_close(srv)

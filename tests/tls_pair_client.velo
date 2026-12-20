@@ -1,0 +1,9 @@
+import "../src/tls.velo"
+import "std:net" as net
+
+var fd = net.net_connect(19450)
+var r = tls_client_handshake(fd, "localhost")
+println("hs " + str(r.ok))
+var st = tls_app_write(fd, r, "GET /hello HTTP/1.1\r\nHost: localhost\r\n\r\n")
+println("sent")
+net.net_close(fd)
