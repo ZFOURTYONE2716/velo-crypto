@@ -262,6 +262,71 @@ dfn bi_to_bytes_be(a: [Int], k: Int) -> Str:
 dfn rsa_em(pk: RsaPub, sig: Str) -> Str:
     return bi_to_bytes_be(bi_modexp(bi_from_bytes(sig), pk.e, pk.n), pk.k)
 
+// mgf1 is the RSA mask generation function over SHA-256.
+dfn mgf1(seed: Str, n: Int) -> Str:
+    var out: [Int] = make_array(0, 0)
+    var c = 0
+    while len(out) < n:
+        var blk = sha256_raw(seed + str_from_bytes([(c >> 24) & 255, (c >> 16) & 255, (c >> 8) & 255, c & 255]))
+        var i = 0
+        while i < len(blk) and len(out) < n:
+            push(out, blk[i])
+            i = i + 1
+        c = c + 1
+    return str_from_bytes(out)
+
+// rsa_verify_pss checks an RSASSA-PSS signature with SHA-256 and MGF1
+// (RFC 8017 8.1.2, salt length = hash length, as TLS 1.3 requires).
+dfn rsa_verify_pss(pk: RsaPub, sig: Str, digest: Str) -> Bool:
+    if pk.k == 0 or len(sig) != pk.k:
+        return false
+    var s = bi_from_bytes(sig)
+    if bi_cmp(s, pk.n) >= 0:
+        return false
+    var em = bi_to_bytes_be(bi_modexp(s, pk.e, pk.n), pk.k)
+    var hLen = 32
+    if len(em) < hLen + 2:
+        return false
+    if em[len(em) - 1] != 188:
+        return false
+    var dbLen = len(em) - hLen - 1
+    var h = slice(em, dbLen, dbLen + hLen)
+    var dbMask = mgf1(h, dbLen)
+    var db: [Int] = make_array(0, 0)
+    var i = 0
+    while i < dbLen:
+        push(db, em[i] ^ dbMask[i])
+        i = i + 1
+    // emBits = bit length of the modulus - 1
+    var emBits = pk.k * 8 - 1
+    var topBits = pk.k * 8
+    if (pk.n[len(pk.n) - 1] >> 8) == 0:
+        topBits = topBits - 8
+    var clearBits = 0
+    var tb = topBits
+    while tb > emBits:
+        clearBits = clearBits + 1
+        tb = tb - 1
+    if clearBits > 0:
+        db[0] = db[0] & (255 >> clearBits)
+    var j = 0
+    while j < len(db) and db[j] == 0:
+        j = j + 1
+    if j >= len(db) or db[j] != 1:
+        return false
+    var salt = str_from_bytes(slice(db, j + 1, len(db)))
+    var mh: [Int] = make_array(0, 0)
+    var z = 0
+    while z < 8:
+        push(mh, 0)
+        z = z + 1
+    var di = 0
+    while di < len(digest):
+        push(mh, digest[di])
+        di = di + 1
+    var hh = sha256_raw(str_from_bytes(mh) + salt)
+    return hh == h
+
 // rsa_verify_pkcs1 checks an RSASSA-PKCS1-v1_5 signature (RFC 8017 8.2.2)
 // over a SHA-256 digest.
 dfn rsa_verify_pkcs1(pk: RsaPub, sig: Str, digest: Str) -> Bool:

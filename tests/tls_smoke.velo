@@ -1,0 +1,12 @@
+// TLS 1.3 client smoke. Needs a local TLS 1.3 server first:
+//   openssl s_server -tls1_3 -cert tests/fixtures/test-rsa.pem -key <key> -accept 19443 -www
+import "../src/tls.velo"
+import "std:net" as net
+
+var fd = net.net_connect(19443)
+println("fd " + str(fd))
+var r = tls_client_handshake(fd, "localhost")
+println("ok " + str(r.ok) + " stage " + str(r.stage))
+println("subject " + r.subject + " issuer " + r.issuer)
+println("cv " + str(r.cvOk) + " fin " + str(r.finOk))
+net.net_close(fd)

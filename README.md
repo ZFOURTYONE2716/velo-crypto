@@ -20,6 +20,7 @@ The package is modular - import only what you need:
 | `pkg:crypto/p256` | P-256 ECDSA verification |
 | `pkg:crypto/sha512` | SHA-512 |
 | `pkg:crypto/ed25519` | Ed25519 verification |
+| `pkg:crypto/tls` | TLS 1.3 client handshake |
 
 ```velo
 import "pkg:crypto" as c
@@ -56,7 +57,14 @@ var shared = cv.x25519(myPrivate, peerPublic)
 - `ed25519` - `ed25519_verify`, `ed_decompress`/`ed_encode`, Edwards
   arithmetic in extended coordinates (RFC 8032 vectors 1 and 2, [L]B =
   identity, tampered message and signature rejected)
-- `rsa` - `rsa_pub_from_spki`, `rsa_verify_pkcs1` (RSASSA-PKCS1-v1_5 with
+- `tls` - `tls_client_handshake(fd, host)`: ClientHello (x25519,
+  ChaCha20-Poly1305, SNI), ServerHello, full key schedule and record layer,
+  server flight (EncryptedExtensions/Certificate/CertificateVerify/Finished)
+  with certificate signature verification, client Finished and application
+  keys. Verified against `openssl s_server` on Windows, Linux x64 and
+  ARM64. Two conventions matter: the 0 inputs of the key schedule are
+  Hash.length zero bytes, not empty strings.
+- `rsa` - `rsa_pub_from_spki`, `rsa_verify_pkcs1`, `rsa_verify_pss` (RSASSA-PKCS1-v1_5 with
   SHA-256): the fixture verifies, and a tampered TBS or signature is
   rejected
 
@@ -72,8 +80,10 @@ TLS is built in layers; each layer is independently testable:
 2. **Encoding**: DER reader, X.509 certificate parsing and PEM done.
    Signature verification: RSA PKCS#1 v1.5 + SHA-256, ECDSA P-256 and
    Ed25519 all pass their vectors. Next: the TLS 1.3 handshake.
-3. **TLS 1.3 handshake** (RFC 8446): ClientHello/ServerHello, key schedule
-   (HKDF is already here), record protection, certificate validation.
+3. **TLS 1.3 handshake** (RFC 8446): done for the client against
+   `openssl s_server` (handshake, record protection, certificate signature
+   verification). Certificate trust is left to the caller; a trust store
+   and the server side are the next steps.
 4. **Transport integration**: `pkg:http` gets `https_get`/`https_serve`
    behind an explicit `tls` flag; nothing in the HTTP codec changes.
 
