@@ -91,7 +91,7 @@ dfn x509_cn(cert: Str, name: Der) -> Str:
     return ""
 
 // x509_san parses the subjectAltName extension ([3] extensions, OID
-// 2.5.29.17) and collects dNSName entries.
+// 2.5.29.17) and collects dNSName and IPv4 entries.
 dfn x509_san(cert: Str, ext: Der) -> [Str]:
     var out: [Str] = make_array(0, "")
     // [3] wraps a single SEQUENCE OF Extension.
@@ -116,6 +116,10 @@ dfn x509_san(cert: Str, ext: Der) -> [Str]:
                 else:
                     if gn.tag == 130:
                         push(out, der_content(octets, gn))
+                    if gn.tag == 135:
+                        var ipraw = der_content(octets, gn)
+                        if len(ipraw) == 4:
+                            push(out, str(ipraw[0]) + "." + str(ipraw[1]) + "." + str(ipraw[2]) + "." + str(ipraw[3]))
                     at = gn.end
         pos = e.end
     return out

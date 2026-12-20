@@ -44,9 +44,10 @@ struct TlsResult:
     siv: Str
     sseq: Int
     chain: [Str]
+    alpn: Str
 
 dfn tls_fail(stage: Int) -> TlsResult:
-    return TlsResult(false, stage, "", "", "", false, false, "", "", 0, "", "", 0, make_array(0, ""))
+    return TlsResult(false, stage, "", "", "", false, false, "", "", 0, "", "", 0, make_array(0, ""), "")
 
 // --- byte helpers ---
 
@@ -207,6 +208,14 @@ dfn tls_client_hello(host: Str, pk: Str, sessionId: Str) -> Str:
     tls_app(ext, tls_u16(13))
     tls_app(ext, tls_u16(len(sigs)))
     tls_app(ext, str_from_bytes(sigs))
+    // ALPN: http/1.1
+    var alpn: [Int] = make_array(0, 0)
+    tls_app(alpn, tls_u16(9))
+    push(alpn, 8)
+    tls_app(alpn, "http/1.1")
+    tls_app(ext, tls_u16(16))
+    tls_app(ext, tls_u16(len(alpn)))
+    tls_app(ext, str_from_bytes(alpn))
     // supported_versions: TLS 1.3
     tls_app(ext, tls_u16(43))
     tls_app(ext, tls_u16(3))
@@ -233,9 +242,10 @@ struct TlsSH:
     ok: Bool
     pk: Str
     cipher: Int
+    alpn: Str
 
 dfn tls_parse_server_hello(b: Str) -> TlsSH:
-    var none = TlsSH(false, "", 0)
+    var none = TlsSH(false, "", 0, "")
     if len(b) < 38:
         return none
     var at = 2 + 32
@@ -253,6 +263,7 @@ dfn tls_parse_server_hello(b: Str) -> TlsSH:
     if end > len(b):
         end = len(b)
     var pk = ""
+    var alpn = ""
     while at + 4 <= end:
         var et = tls_get16(b, at)
         var el = tls_get16(b, at + 2)
@@ -262,10 +273,16 @@ dfn tls_parse_server_hello(b: Str) -> TlsSH:
             var kl = tls_get16(b, d + 2)
             if g == TLS_GROUP_X25519 and d + 4 + kl <= end:
                 pk = slice(b, d + 4, d + 4 + kl)
+        if et == 16 and d + 2 <= end:
+            var ll = tls_get16(b, d)
+            if ll >= 1 and d + 3 <= end:
+                var nl = b[d + 2]
+                if nl + 1 <= ll and d + 3 + nl <= end:
+                    alpn = slice(b, d + 3, d + 3 + nl)
         at = d + el
     if len(pk) == 0:
         return none
-    return TlsSH(true, pk, cipher)
+    return TlsSH(true, pk, cipher, alpn)
 
 // --- main handshake ---
 
@@ -425,12 +442,12 @@ dfn tls_client_handshake(fd: Int, host: Str) -> TlsResult:
     var skeyA = tls_expand_label(sap, "key", "", keyLen)
     var sivA = tls_expand_label(sap, "iv", "", 12)
     var ok = cvOk and finOk
-    return TlsResult(ok, 5, cert.subject, cert.issuer, cert.spki, cvOk, finOk, ckeyA, civA, 0, skeyA, sivA, 0, certs)
+    return TlsResult(ok, 5, cert.subject, cert.issuer, cert.spki, cvOk, finOk, ckeyA, civA, 0, skeyA, sivA, 0, certs, sh.alpn)
 
 // tls_app_write sends application data and returns the advanced state.
 dfn tls_app_write(fd: Int, r: TlsResult, data: Str) -> TlsResult:
     tls_write(fd, tls_encrypt(r.ckey, r.civ, r.cseq, 23, data))
-    return TlsResult(r.ok, r.stage, r.subject, r.issuer, r.certSpki, r.cvOk, r.finOk, r.ckey, r.civ, r.cseq + 1, r.skey, r.siv, r.sseq, r.chain)
+    return TlsResult(r.ok, r.stage, r.subject, r.issuer, r.certSpki, r.cvOk, r.finOk, r.ckey, r.civ, r.cseq + 1, r.skey, r.siv, r.sseq, r.chain, r.alpn)
 
 struct TlsApp:
     data: Str
@@ -445,7 +462,7 @@ dfn tls_app_read(fd: Int, r: TlsResult) -> TlsApp:
     if rec.typ != 23:
         return TlsApp("", false, r)
     var inner = tls_decrypt(r.skey, r.siv, r.sseq, rec.hdr, rec.data)
-    var next = TlsResult(r.ok, r.stage, r.subject, r.issuer, r.certSpki, r.cvOk, r.finOk, r.ckey, r.civ, r.cseq, r.skey, r.siv, r.sseq + 1, r.chain)
+    var next = TlsResult(r.ok, r.stage, r.subject, r.issuer, r.certSpki, r.cvOk, r.finOk, r.ckey, r.civ, r.cseq, r.skey, r.siv, r.sseq + 1, r.chain, r.alpn)
     if inner.typ == 23:
         return TlsApp(inner.data, false, next)
     if inner.typ == 21:
@@ -507,6 +524,7 @@ dfn tls_server_handshake(fd: Int, cert: TlsSrvCert) -> TlsSrvResult:
     if extEnd > len(ch):
         extEnd = len(ch)
     var clientShare = ""
+    var sawAlpn = false
     var sawTls13 = false
     var pskModes = ""
     while pos + 4 <= extEnd:
@@ -522,6 +540,15 @@ dfn tls_server_handshake(fd: Int, cert: TlsSrvCert) -> TlsSrvResult:
                 q = q + 2
         if et == 45:
             pskModes = crypto_hex(slice(ch, d0 + 1, d0 + 1 + ch[d0]))
+        if et == 16 and el >= 2:
+            var lp = tls_get16(ch, d0)
+            var q2 = d0 + 2
+            while q2 + 1 <= d0 + 2 + lp and q2 < extEnd:
+                var nl2 = ch[q2]
+                if nl2 == 8 and q2 + 1 + nl2 <= d0 + 2 + lp:
+                    if slice(ch, q2 + 1, q2 + 1 + nl2) == "http/1.1":
+                        sawAlpn = true
+                q2 = q2 + 1 + nl2
         if et == 51 and len(clientShare) == 0:
             var q = d0 + 2
             var qe = d0 + tls_get16(ch, d0)
@@ -564,6 +591,14 @@ dfn tls_server_handshake(fd: Int, cert: TlsSrvCert) -> TlsSrvResult:
     tls_app(ext, tls_u16(51))
     tls_app(ext, tls_u16(len(ks)))
     tls_app(ext, str_from_bytes(ks))
+    if sawAlpn:
+        var se: [Int] = make_array(0, 0)
+        tls_app(se, tls_u16(9))
+        push(se, 8)
+        tls_app(se, "http/1.1")
+        tls_app(ext, tls_u16(16))
+        tls_app(ext, tls_u16(len(se)))
+        tls_app(ext, str_from_bytes(se))
     tls_app(body, tls_u16(len(ext)))
     tls_app(body, str_from_bytes(ext))
     var sh = str_from_bytes([2]) + tls_u24(len(body)) + str_from_bytes(body)
