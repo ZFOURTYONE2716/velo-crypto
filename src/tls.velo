@@ -410,8 +410,8 @@ dfn tls_client_handshake(fd: Int, host: Str) -> TlsResult:
     // application secrets
     var thApp = sha256_raw(str_from_bytes(transcript))
     var master = hkdf_extract(tls_derive_secret(hs, "derived", sha256_raw("")), zeros)
-    var cap = tls_derive_secret(master, "c ap traffic", thApp)
-    var sap = tls_derive_secret(master, "s ap traffic", thApp)
+    var cap = tls_derive_secret(master, "c ap traffic", thCf)
+    var sap = tls_derive_secret(master, "s ap traffic", thCf)
     var ckeyA = tls_expand_label(cap, "key", "", 32)
     var civA = tls_expand_label(cap, "iv", "", 12)
     var skeyA = tls_expand_label(sap, "key", "", 32)
