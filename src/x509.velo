@@ -9,6 +9,7 @@ import "der.velo"
 import "crypto.velo"
 import "rsa.velo"
 import "p256.velo"
+import "p384.velo"
 import "sha512.velo"
 
 struct X509:
@@ -192,6 +193,20 @@ dfn x509_tbs_hashable(x: X509) -> Str:
 // x509_verify_rsa checks the certificate signature against an issuer
 // SubjectPublicKeyInfo (pass x.spki for a self-signed certificate). Only
 // sha256WithRSAEncryption is accepted; other algorithms return false.
+// ec_spki_point_len is the subjectPublicKey BIT STRING body length
+// (65 for a P-256 point, 97 for P-384), or 0.
+dfn ec_spki_point_len(spki: Str) -> Int:
+    var outer = der_next(spki, 0)
+    if not der_ok(outer) or outer.tag != 48:
+        return 0
+    var pos = outer.start
+    var alg = der_next(spki, pos)
+    pos = alg.end
+    var bits = der_next(spki, pos)
+    if not der_ok(bits) or bits.tag != 3:
+        return 0
+    return len(der_content(spki, bits))
+
 // x509_verify checks x's signature against the issuer SPKI, dispatching on
 // the signature algorithm: RSA PKCS#1 v1.5 or ECDSA P-256, SHA-256/384.
 dfn x509_verify(x: X509, issuerSpki: Str) -> Bool:
@@ -202,8 +217,12 @@ dfn x509_verify(x: X509, issuerSpki: Str) -> Bool:
     if x.sigAlg == "1.2.840.113549.1.1.12":
         return rsa_verify_pkcs1(rsa_pub_from_spki(issuerSpki), x.sig, sha384_raw(x.tbs))
     if x.sigAlg == "1.2.840.10045.4.3.2":
+        if ec_spki_point_len(issuerSpki) >= 98:
+            return ecdsa_verify_p384(p384_pub_from_spki(issuerSpki), x.sig, sha256_raw(x.tbs))
         return ecdsa_verify_p256(ec_pub_from_spki(issuerSpki), x.sig, sha256_raw(x.tbs))
     if x.sigAlg == "1.2.840.10045.4.3.3":
+        if ec_spki_point_len(issuerSpki) >= 98:
+            return ecdsa_verify_p384(p384_pub_from_spki(issuerSpki), x.sig, sha384_raw(x.tbs))
         return ecdsa_verify_p256(ec_pub_from_spki(issuerSpki), x.sig, sha384_raw(x.tbs))
     return false
 

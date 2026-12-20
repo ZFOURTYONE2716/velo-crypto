@@ -18,6 +18,7 @@ test vectors, so the package can be audited module by module.
 | `pkg:crypto/aead` | ChaCha20-Poly1305 AEAD |
 | `pkg:crypto/curve25519` | X25519 key agreement |
 | `pkg:crypto/ed25519` | Ed25519 signing and verification |
+| `pkg:crypto/p384` | P-384 ECDSA verification |
 | `pkg:crypto/p256` | P-256 ECDSA signing and verification |
 | `pkg:crypto/rsa` | RSA keys, PKCS#1 v1.5 and PSS signing/verification |
 | `pkg:crypto/der` | ASN.1 DER reader |

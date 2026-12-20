@@ -1,0 +1,168 @@
+// ECDSA verification on P-384 (secp384r1), pure Velo.
+//
+// The field helpers (fm_*) are the generic ones from p256.velo; only the
+// curve constants and the point arithmetic below are P-384 specific.
+
+import "crypto.velo"
+import "der.velo"
+import "p256.velo"
+import "rsa.velo"
+
+dfn p384_p() -> [Int]:
+    return bi_from_bytes(crypto_hex_decode("fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff"))
+
+dfn p384_n() -> [Int]:
+    return bi_from_bytes(crypto_hex_decode("ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973"))
+
+dfn p384_gx() -> [Int]:
+    return bi_from_bytes(crypto_hex_decode("aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7"))
+
+dfn p384_gy() -> [Int]:
+    return bi_from_bytes(crypto_hex_decode("3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f"))
+
+dfn p384_b() -> [Int]:
+    return bi_from_bytes(crypto_hex_decode("b3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef"))
+
+// fp384_* is the generic field arithmetic with the P-384 modulus.
+dfn fp384_add(a: [Int], b: [Int]) -> [Int]:
+    return fm_add(a, b, p384_p())
+
+dfn fp384_sub(a: [Int], b: [Int]) -> [Int]:
+    return fm_sub(a, b, p384_p())
+
+dfn fp384_mul(a: [Int], b: [Int]) -> [Int]:
+    return fm_mul(a, b, p384_p())
+
+dfn fp384_sqr(a: [Int]) -> [Int]:
+    return fm_mul(a, a, p384_p())
+
+dfn fp384_inv(a: [Int]) -> [Int]:
+    return fm_inv(a, p384_p())
+
+// --- Jacobian point arithmetic (same formulas as P-256) ---
+
+struct J384:
+    x: [Int]
+    y: [Int]
+    z: [Int]
+
+dfn j384_inf() -> J384:
+    return J384(make_array(0, 0), [1], make_array(0, 0))
+
+dfn j384_is_inf(p: J384) -> Bool:
+    return len(p.z) == 0
+
+// j384_double uses dbl-2001-b (a = -3).
+dfn j384_double(p: J384) -> J384:
+    if j384_is_inf(p):
+        return p
+    var delta = fp384_sqr(p.z)
+    var gamma = fp384_sqr(p.y)
+    var beta = fp384_mul(p.x, gamma)
+    var alpha = fm_mul([3], fp384_mul(fp384_sub(p.x, delta), fp384_add(p.x, delta)), p384_p())
+    var b2 = fp384_add(beta, beta)
+    var b4 = fp384_add(b2, b2)
+    var b8 = fp384_add(b4, b4)
+    var x3 = fp384_sub(fp384_sqr(alpha), b8)
+    var g2 = fp384_sqr(gamma)
+    var g4 = fp384_add(g2, g2)
+    var g8q = fp384_add(g4, g4)
+    var g8 = fp384_add(g8q, g8q)
+    var y3 = fp384_sub(fp384_mul(alpha, fp384_sub(b4, x3)), g8)
+    var z3 = fp384_sub(fp384_sub(fp384_sqr(fp384_add(p.y, p.z)), gamma), delta)
+    return J384(x3, y3, z3)
+
+// j384_add uses add-2007-bl.
+dfn j384_add(p: J384, q: J384) -> J384:
+    if j384_is_inf(p):
+        return q
+    if j384_is_inf(q):
+        return p
+    var z1z1 = fp384_sqr(p.z)
+    var z2z2 = fp384_sqr(q.z)
+    var u1 = fp384_mul(p.x, z2z2)
+    var u2 = fp384_mul(q.x, z1z1)
+    var s1 = fp384_mul(p.y, fp384_mul(q.z, z2z2))
+    var s2 = fp384_mul(q.y, fp384_mul(p.z, z1z1))
+    var h = fp384_sub(u2, u1)
+    var rr = fp384_sub(fp384_add(s2, s2), fp384_add(s1, s1))
+    if len(h) == 0:
+        if len(rr) == 0:
+            return j384_double(p)
+        return j384_inf()
+    var i2 = fp384_add(h, h)
+    var i = fp384_sqr(i2)
+    var j = fp384_mul(h, i)
+    var v = fp384_mul(u1, i)
+    var x3 = fp384_sub(fp384_sub(fp384_sqr(rr), j), fp384_add(v, v))
+    var y3 = fp384_sub(fp384_mul(rr, fp384_sub(v, x3)), fp384_mul(fp384_add(s1, s1), j))
+    var z3 = fp384_mul(fp384_sub(fp384_sub(fp384_sqr(fp384_add(p.z, q.z)), z1z1), z2z2), h)
+    return J384(x3, y3, z3)
+
+// j384_mul is double-and-add over the bits of k.
+dfn j384_mul(k: [Int], px: [Int], py: [Int]) -> J384:
+    var r = j384_inf()
+    var base = J384(px, py, [1])
+    var i = len(k) * 16 - 1
+    while i >= 0:
+        r = j384_double(r)
+        if (k[i / 16] >> (i % 16)) & 1 != 0:
+            r = j384_add(r, base)
+        i = i - 1
+    return r
+
+dfn j384_affine_x(j: J384) -> [Int]:
+    var zi = fp384_inv(j.z)
+    return fp384_mul(j.x, fp384_sqr(zi))
+
+// --- key parsing and verification ---
+
+struct P384Pub:
+    ok: Bool
+    x: [Int]
+    y: [Int]
+
+dfn p384_none() -> P384Pub:
+    return P384Pub(false, make_array(0, 0), make_array(0, 0))
+
+// p384_pub_from_spki reads an uncompressed P-384 point (0x04 || X || Y).
+dfn p384_pub_from_spki(spki: Str) -> P384Pub:
+    var outer = der_next(spki, 0)
+    if not der_ok(outer) or outer.tag != 48:
+        return p384_none()
+    var pos = outer.start
+    var alg = der_next(spki, pos)
+    pos = alg.end
+    var bits = der_next(spki, pos)
+    if not der_ok(bits) or bits.tag != 3:
+        return p384_none()
+    var raw = der_content(spki, bits)
+    if len(raw) < 98 or raw[0] != 0 or raw[1] != 4:
+        return p384_none()
+    return P384Pub(true, bi_from_bytes(slice(raw, 2, 50)), bi_from_bytes(slice(raw, 50, 98)))
+
+// ecdsa_verify_p384 checks a DER signature over a 48-byte digest.
+dfn ecdsa_verify_p384(key: P384Pub, sigDer: Str, digest: Str) -> Bool:
+    if not key.ok:
+        return false
+    var sg = ecdsa_sig_parse(sigDer)
+    if not sg.ok:
+        return false
+    var n = p384_n()
+    if len(sg.r) == 0 or len(sg.s) == 0:
+        return false
+    if bi_cmp(sg.r, n) >= 0 or bi_cmp(sg.s, n) >= 0:
+        return false
+    var z = bi_mod(bi_from_bytes(digest), n)
+    var w = fm_inv(sg.s, n)
+    var u1 = fm_mul(z, w, n)
+    var u2 = fm_mul(sg.r, w, n)
+    var p1 = j384_mul(u1, p384_gx(), p384_gy())
+    var p2 = j384_mul(u2, key.x, key.y)
+    var sum = j384_add(p1, p2)
+    if j384_is_inf(sum):
+        return false
+    var xa = j384_affine_x(sum)
+    if bi_cmp(xa, n) >= 0:
+        xa = bi_sub(xa, n)
+    return bi_cmp(xa, sg.r) == 0
