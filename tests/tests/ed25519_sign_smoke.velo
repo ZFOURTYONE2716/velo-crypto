@@ -1,0 +1,14 @@
+// Ed25519 signing against RFC 8032 test vectors.
+import "../src/ed25519.velo"
+
+var seed1 = crypto_hex_decode("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+var pk1 = crypto_hex_decode("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+var sig1 = crypto_hex_decode("e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b")
+println("pubkey " + str(ed25519_pubkey(seed1) == pk1))
+var mine = ed25519_sign(seed1, "")
+println("sign   " + str(mine == sig1))
+println("mine   " + crypto_hex(mine))
+println("want   " + crypto_hex(sig1))
+println("verify " + str(ed25519_verify(pk1, "", ed25519_sign(seed1, ""))))
+var msg = "abc"
+println("verify2 " + str(ed25519_verify(ed25519_pubkey(seed1), msg, ed25519_sign(seed1, msg))))

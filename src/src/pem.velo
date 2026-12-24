@@ -1,0 +1,59 @@
+// PEM (RFC 7468) reader/writer on top of std:encoding's base64.
+//
+//   var der = pem_decode(read_file("cert.pem"), "CERTIFICATE")
+
+import "std:encoding" as enc
+import "std:str" as strm
+
+dfn pem_trim(s: Str) -> Str:
+    var out = s
+    while len(out) > 0:
+        var c = out[len(out) - 1]
+        if c == 13 or c == 10 or c == 32 or c == 9:
+            out = slice(out, 0, len(out) - 1)
+        else:
+            return out
+    return out
+
+// pem_decode returns the DER bytes of the first block with the given label
+// ("CERTIFICATE", "PRIVATE KEY", ...). Encapsulated RFC 1421 header lines
+// (Proc-Type:, DEK-Info:) are skipped. "" when the block is missing.
+dfn pem_decode(text: Str, label: Str) -> Str:
+    var begin = "-----BEGIN " + label + "-----"
+    var end = "-----END " + label + "-----"
+    var lines = strm.split(text, "\n")
+    var inside = false
+    var body = ""
+    var i = 0
+    while i < len(lines):
+        var ln = pem_trim(lines[i])
+        if ln == begin:
+            inside = true
+        elif ln == end:
+            if inside:
+                return enc.base64_decode(body)
+        elif inside:
+            var colon = 0
+            var isHeader = false
+            while colon < len(ln):
+                if ln[colon] == 58:
+                    isHeader = true
+                    colon = len(ln)
+                colon = colon + 1
+            if not isHeader:
+                body = body + ln
+        i = i + 1
+    return ""
+
+// pem_encode wraps DER bytes as a PEM block (64-character lines).
+dfn pem_encode(der: Str, label: Str) -> Str:
+    var b64 = enc.base64_encode(der)
+    var out = "-----BEGIN " + label + "-----\n"
+    var i = 0
+    while i < len(b64):
+        var e = i + 64
+        if e > len(b64):
+            e = len(b64)
+        out = out + slice(b64, i, e) + "\n"
+        i = i + 64
+    return out + "-----END " + label + "-----\n"

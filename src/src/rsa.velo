@@ -1,0 +1,575 @@
+// RSA public-key operations and PKCS#1 v1.5 verification, pure Velo.
+//
+// Big integers are little-endian limb arrays in base 2^16 (products of two
+// limbs plus 128 accumulations stay well inside a signed 64-bit Int).
+// The modular reduction is binary long division: simple enough to trust
+// first, with Montgomery multiplication as the performance step later.
+
+import "der.velo"
+import "crypto.velo"
+
+struct RsaPub:
+    n: [Int]     // modulus limbs (base 2^16, no trailing zeros)
+    e: Int
+    k: Int       // byte length of the modulus
+
+// RsaPriv carries the private exponent (no CRT) for signing.
+struct RsaPriv:
+    n: [Int]
+    e: [Int]
+    d: [Int]
+    k: Int
+
+dfn rsa_priv_none() -> RsaPriv:
+    return RsaPriv(make_array(0, 0), make_array(0, 0), make_array(0, 0), 0)
+
+dfn bi_trim(a: [Int]) -> [Int]:
+    var n = len(a)
+    while n > 0 and a[n - 1] == 0:
+        n = n - 1
+    return slice(a, 0, n)
+
+dfn bi_from_bytes(s: Str) -> [Int]:
+    var out: [Int] = make_array(0, 0)
+    var i = len(s)
+    while i >= 2:
+        push(out, (s[i - 2] << 8) | s[i - 1])
+        i = i - 2
+    if i == 1:
+        push(out, s[0])
+    return bi_trim(out)
+
+// bi_from_bytes_le is the little-endian form (Ed25519 scalars and field
+// elements use it).
+dfn bi_from_bytes_le(s: Str) -> [Int]:
+    var out: [Int] = make_array(0, 0)
+    var i = 0
+    while i + 1 < len(s):
+        push(out, s[i] | (s[i + 1] << 8))
+        i = i + 2
+    if i < len(s):
+        push(out, s[i])
+    return bi_trim(out)
+
+dfn bi_to_bytes(a: [Int], k: Int) -> Str:
+    var out: [Int] = make_array(0, 0)
+    var i = 0
+    while i < len(a):
+        push(out, a[i] & 255)
+        push(out, (a[i] >> 8) & 255)
+        i = i + 1
+    while len(out) < k:
+        push(out, 0)
+    return str_from_bytes(out)
+
+dfn bi_cmp(a: [Int], b: [Int]) -> Int:
+    if len(a) != len(b):
+        if len(a) < len(b):
+            return 0 - 1
+        return 1
+    var i = len(a) - 1
+    while i >= 0:
+        if a[i] != b[i]:
+            if a[i] < b[i]:
+                return 0 - 1
+            return 1
+        i = i - 1
+    return 0
+
+dfn bi_mul(a: [Int], b: [Int]) -> [Int]:
+    var c: [Int] = make_array(len(a) + len(b), 0)
+    var i = 0
+    while i < len(a):
+        var carry = 0
+        var j = 0
+        while j < len(b):
+            var v = c[i + j] + a[i] * b[j] + carry
+            c[i + j] = v & 65535
+            carry = v >> 16
+            j = j + 1
+        c[i + len(b)] = c[i + len(b)] + carry
+        i = i + 1
+    return bi_trim(c)
+
+dfn bi_add(a: [Int], b: [Int]) -> [Int]:
+    var out: [Int] = make_array(0, 0)
+    var n = len(a)
+    if len(b) > n:
+        n = len(b)
+    var carry = 0
+    var i = 0
+    while i < n:
+        var av = 0
+        var bv = 0
+        if i < len(a):
+            av = a[i]
+        if i < len(b):
+            bv = b[i]
+        var v = av + bv + carry
+        push(out, v & 65535)
+        carry = v >> 16
+        i = i + 1
+    if carry > 0:
+        push(out, carry)
+    return bi_trim(out)
+
+dfn bi_sub(a: [Int], b: [Int]) -> [Int]:
+    var out: [Int] = make_array(0, 0)
+    var borrow = 0
+    var i = 0
+    while i < len(a):
+        var bv = 0
+        if i < len(b):
+            bv = b[i]
+        var v = a[i] - bv - borrow
+        borrow = 0
+        if v < 0:
+            v = v + 65536
+            borrow = 1
+        push(out, v)
+        i = i + 1
+    return bi_trim(out)
+
+// bi_mod is c mod n by binary long division, most significant bit first.
+// The remainder is shifted and corrected in place: allocating a new array per
+// bit exhausts the task arena on a 2048-bit exponentiation.
+dfn bi_mod(c: [Int], n: [Int]) -> [Int]:
+    var nn = len(n)
+    var r: [Int] = make_array(nn + 1, 0)
+    var rl = 0
+    var i = len(c) * 16 - 1
+    while i >= 0:
+        var bit = (c[i / 16] >> (i % 16)) & 1
+        var carry = bit
+        var j = 0
+        while j < rl:
+            var v = r[j] * 2 + carry
+            r[j] = v & 65535
+            carry = v >> 16
+            j = j + 1
+        if carry > 0:
+            r[rl] = carry
+            rl = rl + 1
+        var ge = 1
+        if rl < nn:
+            ge = 0
+        else:
+            if rl == nn:
+                var q = rl - 1
+                var decided = 0
+                while q >= 0 and decided == 0:
+                    if r[q] > n[q]:
+                        ge = 1
+                        decided = 1
+                    if r[q] < n[q]:
+                        ge = 0
+                        decided = 1
+                    q = q - 1
+        if ge == 1:
+            // Subtract n over every significant limb: stopping when the
+            // borrow dies would leave a stale nonzero top limb behind and
+            // fool the next comparison.
+            var borrow = 0
+            var q2 = 0
+            while q2 < rl:
+                var nv = 0
+                if q2 < nn:
+                    nv = n[q2]
+                var v2 = r[q2] - nv - borrow
+                borrow = 0
+                if v2 < 0:
+                    v2 = v2 + 65536
+                    borrow = 1
+                r[q2] = v2
+                q2 = q2 + 1
+            while rl > 0 and r[rl - 1] == 0:
+                rl = rl - 1
+        i = i - 1
+    var out: [Int] = make_array(0, 0)
+    var k = 0
+    while k < rl:
+        push(out, r[k])
+        k = k + 1
+    return out
+
+// bi_modexp is base^e mod n (e fits an Int, which covers every RSA
+// public exponent in use: 65537 mostly, 3 and 17 rarely).
+dfn bi_modexp(base: [Int], e: Int, n: [Int]) -> [Int]:
+    var r: [Int] = make_array(0, 0)
+    push(r, 1)
+    var bits = 0
+    var e2 = e
+    while e2 > 0:
+        e2 = e2 >> 1
+        bits = bits + 1
+    var i = bits - 1
+    while i >= 0:
+        r = bi_mod(bi_mul(r, r), n)
+        if (e >> i) & 1 != 0:
+            r = bi_mod(bi_mul(r, base), n)
+        i = i - 1
+    return r
+
+// bi_modexp_big is base^e mod n with the exponent as a limb array (needed for
+// Fermat inversion, where the exponent is a full-size prime).
+dfn bi_modexp_big(base: [Int], e: [Int], n: [Int]) -> [Int]:
+    var r: [Int] = make_array(0, 0)
+    push(r, 1)
+    var i = len(e) * 16 - 1
+    while i >= 0:
+        r = bi_mod(bi_mul(r, r), n)
+        if (e[i / 16] >> (i % 16)) & 1 != 0:
+            r = bi_mod(bi_mul(r, base), n)
+        i = i - 1
+    return r
+
+// rsa_pub_from_spki parses a SubjectPublicKeyInfo DER with an rsaEncryption
+// key into modulus and exponent.
+dfn rsa_pub_from_spki(spki: Str) -> RsaPub:
+    var empty: [Int] = make_array(0, 0)
+    var outer = der_next(spki, 0)
+    if not der_ok(outer):
+        return RsaPub(empty, 0, 0)
+    var alg = der_next(spki, outer.start)
+    var bits = der_next(spki, alg.end)
+    if not der_ok(bits):
+        return RsaPub(empty, 0, 0)
+    // BIT STRING: first content byte is the unused-bit count.
+    var keyDer = slice(spki, bits.start + 1, bits.end)
+    var keySeq = der_next(keyDer, 0)
+    if not der_ok(keySeq):
+        return RsaPub(empty, 0, 0)
+    var nInt = der_next(keyDer, keySeq.start)
+    var eInt = der_next(keyDer, nInt.end)
+    var n = bi_from_bytes(der_content(keyDer, nInt))
+    var e = der_small_int(keyDer, eInt)
+    // The DER INTEGER may carry a leading sign byte; k is the real modulus
+    // byte length (256 for RSA-2048).
+    var kk = len(n) * 2
+    if kk > 0 and (n[len(n) - 1] >> 8) == 0:
+        kk = kk - 1
+    return RsaPub(n, e, kk)
+
+// bi_to_bytes_be is the big-endian form (what RSA encodings use).
+dfn bi_to_bytes_be(a: [Int], k: Int) -> Str:
+    var out: [Int] = make_array(0, 0)
+    var i = 0
+    while i < k:
+        push(out, 0)
+        i = i + 1
+    var j = 0
+    var pos = k - 1
+    while j < len(a) and pos >= 0:
+        out[pos] = a[j] & 255
+        if pos > 0:
+            out[pos - 1] = (a[j] >> 8) & 255
+        pos = pos - 2
+        j = j + 1
+    return str_from_bytes(out)
+
+// rsa_em is the decrypted signature block (EM), exposed for diagnostics and
+// for callers that want to check the encoding themselves.
+dfn rsa_em(pk: RsaPub, sig: Str) -> Str:
+    return bi_to_bytes_be(bi_modexp(bi_from_bytes(sig), pk.e, pk.n), pk.k)
+
+// bi_mont_n0inv is -n0^-1 mod 2^16 for odd n0 (Newton, 5 doublings).
+dfn bi_mont_n0inv(n0: Int) -> Int:
+    var inv = 1
+    var i = 0
+    while i < 5:
+        inv = (inv * (2 - n0 * inv)) & 65535
+        i = i + 1
+    return (65536 - inv) & 65535
+
+// bi_mont_mul is one CIOS Montgomery product: a*b*2^-16t mod n (HAC 14.36).
+dfn bi_mont_mul(a: [Int], b: [Int], n: [Int], n0inv: Int) -> [Int]:
+    var t = len(n)
+    var big: [Int] = make_array(t + 2, 0)
+    var i = 0
+    while i < t:
+        var bi = 0
+        if i < len(b):
+            bi = b[i]
+        var carry = 0
+        var j = 0
+        while j < t:
+            var aj = 0
+            if j < len(a):
+                aj = a[j]
+            var uv = big[j] + aj * bi + carry
+            big[j] = uv & 65535
+            carry = uv >> 16
+            j = j + 1
+        var uv2 = big[t] + carry
+        big[t] = uv2 & 65535
+        big[t + 1] = uv2 >> 16
+        var m = (big[0] * n0inv) & 65535
+        var c2 = (big[0] + m * n[0]) >> 16
+        j = 1
+        while j < t:
+            var uj = big[j] + m * n[j] + c2
+            big[j - 1] = uj & 65535
+            c2 = uj >> 16
+            j = j + 1
+        var ut = big[t] + c2
+        big[t - 1] = ut & 65535
+        big[t] = big[t + 1] + (ut >> 16)
+        i = i + 1
+    var res: [Int] = make_array(0, 0)
+    var q = 0
+    while q < t:
+        push(res, big[q])
+        q = q + 1
+    res = bi_trim(res)
+    if big[t] != 0 or bi_cmp(res, n) >= 0:
+        res = bi_sub(res, n)
+    return res
+
+dfn one0() -> [Int]:
+    var one: [Int] = make_array(0, 0)
+    push(one, 1)
+    return one
+
+// bi_mont_modexp is modular exponentiation in Montgomery form.
+dfn bi_mont_modexp(base: [Int], e: [Int], n: [Int]) -> [Int]:
+    var t = len(n)
+    if t == 0:
+        return make_array(0, 0)
+    var n0inv = bi_mont_n0inv(n[0])
+    // R mod n (rOne), then R^2 mod n (rTwo) for the Montgomery conversion
+    var rTwo: [Int] = make_array(0, 0)
+    var rOne: [Int] = make_array(0, 0)
+    push(rOne, 1)
+    var i = 0
+    while i < 2 * t:
+        var shifted: [Int] = make_array(0, 0)
+        push(shifted, 0)
+        var j = 0
+        while j < len(rOne):
+            push(shifted, rOne[j])
+            j = j + 1
+        rOne = bi_mod(shifted, n)
+        if i == t - 1:
+            rTwo = rOne
+        i = i + 1
+    var bm = bi_mont_mul(base, rOne, n, n0inv)
+    var acc = rTwo
+    var bit = len(e) * 16 - 1
+    while bit >= 0:
+        acc = bi_mont_mul(acc, acc, n, n0inv)
+        if ((e[bit / 16] >> (bit % 16)) & 1) == 1:
+            acc = bi_mont_mul(acc, bm, n, n0inv)
+        bit = bit - 1
+    return bi_mont_mul(acc, one0(), n, n0inv)
+
+// rsa_priv_pow is m^d mod n, using the Montgomery ladder.
+dfn rsa_priv_pow(priv: RsaPriv, m: [Int]) -> [Int]:
+    return bi_mont_modexp(m, priv.d, priv.n)
+
+// rsa_priv_from_pkcs1 reads an RSAPrivateKey (RFC 8017 A.1.2).
+dfn rsa_priv_from_pkcs1(der: Str) -> RsaPriv:
+    var outer = der_next(der, 0)
+    if not der_ok(outer) or outer.tag != 48:
+        return rsa_priv_none()
+    var pos = outer.start
+    var ver = der_next(der, pos)
+    pos = ver.end
+    var n = der_next(der, pos)
+    pos = n.end
+    var e = der_next(der, pos)
+    pos = e.end
+    var d = der_next(der, pos)
+    if not der_ok(n) or not der_ok(e) or not der_ok(d):
+        return rsa_priv_none()
+    var nc = der_content(der, n)
+    var k = len(nc)
+    var z = 0
+    while z < len(nc) and nc[z] == 0:
+        z = z + 1
+    k = k - z
+    return RsaPriv(bi_from_bytes(nc), bi_from_bytes(der_content(der, e)), bi_from_bytes(der_content(der, d)), k)
+
+// rsa_priv_from_pkcs8 reads a PrivateKeyInfo wrapping RSAPrivateKey.
+dfn rsa_priv_from_pkcs8(der: Str) -> RsaPriv:
+    var outer = der_next(der, 0)
+    if not der_ok(outer) or outer.tag != 48:
+        return rsa_priv_none()
+    var pos = outer.start
+    var ver = der_next(der, pos)
+    pos = ver.end
+    var alg = der_next(der, pos)
+    pos = alg.end
+    var oct = der_next(der, pos)
+    if not der_ok(oct) or oct.tag != 4:
+        return rsa_priv_none()
+    return rsa_priv_from_pkcs1(der_content(der, oct))
+
+// rsa_sign_pkcs1 signs a SHA-256 digest with RSASSA-PKCS1-v1_5.
+dfn rsa_sign_pkcs1(priv: RsaPriv, digest: Str) -> Str:
+    if priv.k == 0:
+        return ""
+    // DigestInfo prefix for SHA-256
+    var di = crypto_hex_decode("3031300d060960864801650304020105000420") + digest
+    var tLen = len(di)
+    if priv.k < tLen + 11:
+        return ""
+    var em: [Int] = make_array(0, 0)
+    push(em, 0)
+    push(em, 1)
+    var ps = priv.k - tLen - 3
+    var i = 0
+    while i < ps:
+        push(em, 255)
+        i = i + 1
+    push(em, 0)
+    var j = 0
+    while j < tLen:
+        push(em, di[j])
+        j = j + 1
+    var m = bi_from_bytes(str_from_bytes(em))
+    return bi_to_bytes_be(rsa_priv_pow(priv, m), priv.k)
+
+// rsa_sign_pss signs a SHA-256 digest with RSASSA-PSS (MGF1, explicit salt).
+dfn rsa_sign_pss(priv: RsaPriv, digest: Str, salt: Str) -> Str:
+    var emLen = priv.k
+    var hLen = 32
+    var sLen = len(salt)
+    if emLen < hLen + sLen + 2:
+        return ""
+    var mh: [Int] = make_array(0, 0)
+    var z = 0
+    while z < 8:
+        push(mh, 0)
+        z = z + 1
+    var di = 0
+    while di < len(digest):
+        push(mh, digest[di])
+        di = di + 1
+    di = 0
+    while di < len(salt):
+        push(mh, salt[di])
+        di = di + 1
+    var h = sha256_raw(str_from_bytes(mh))
+    var psLen = emLen - sLen - hLen - 2
+    var db: [Int] = make_array(0, 0)
+    var i = 0
+    while i < psLen:
+        push(db, 0)
+        i = i + 1
+    push(db, 1)
+    i = 0
+    while i < sLen:
+        push(db, salt[i])
+        i = i + 1
+    var dbMask = mgf1(h, emLen - hLen - 1)
+    var masked: [Int] = make_array(0, 0)
+    i = 0
+    while i < len(db):
+        push(masked, db[i] ^ dbMask[i])
+        i = i + 1
+    // clear the top bits so the encoded value is below the modulus
+    var emBits = emLen * 8 - 1
+    var clearBits = emLen * 8 - emBits
+    masked[0] = masked[0] & (255 >> clearBits)
+    var em: [Int] = make_array(0, 0)
+    i = 0
+    while i < len(masked):
+        push(em, masked[i])
+        i = i + 1
+    i = 0
+    while i < hLen:
+        push(em, h[i])
+        i = i + 1
+    push(em, 188)
+    var m = bi_from_bytes(str_from_bytes(em))
+    return bi_to_bytes_be(rsa_priv_pow(priv, m), priv.k)
+
+// mgf1 is the RSA mask generation function over SHA-256.
+dfn mgf1(seed: Str, n: Int) -> Str:
+    var out: [Int] = make_array(0, 0)
+    var c = 0
+    while len(out) < n:
+        var blk = sha256_raw(seed + str_from_bytes([(c >> 24) & 255, (c >> 16) & 255, (c >> 8) & 255, c & 255]))
+        var i = 0
+        while i < len(blk) and len(out) < n:
+            push(out, blk[i])
+            i = i + 1
+        c = c + 1
+    return str_from_bytes(out)
+
+// rsa_verify_pss checks an RSASSA-PSS signature with SHA-256 and MGF1
+// (RFC 8017 8.1.2, salt length = hash length, as TLS 1.3 requires).
+dfn rsa_verify_pss(pk: RsaPub, sig: Str, digest: Str) -> Bool:
+    if pk.k == 0 or len(sig) != pk.k:
+        return false
+    var s = bi_from_bytes(sig)
+    if bi_cmp(s, pk.n) >= 0:
+        return false
+    var em = bi_to_bytes_be(bi_modexp(s, pk.e, pk.n), pk.k)
+    var hLen = 32
+    if len(em) < hLen + 2:
+        return false
+    if em[len(em) - 1] != 188:
+        return false
+    var dbLen = len(em) - hLen - 1
+    var h = slice(em, dbLen, dbLen + hLen)
+    var dbMask = mgf1(h, dbLen)
+    var db: [Int] = make_array(0, 0)
+    var i = 0
+    while i < dbLen:
+        push(db, em[i] ^ dbMask[i])
+        i = i + 1
+    // emBits = bit length of the modulus - 1
+    var emBits = pk.k * 8 - 1
+    var topBits = pk.k * 8
+    if (pk.n[len(pk.n) - 1] >> 8) == 0:
+        topBits = topBits - 8
+    var clearBits = 0
+    var tb = topBits
+    while tb > emBits:
+        clearBits = clearBits + 1
+        tb = tb - 1
+    if clearBits > 0:
+        db[0] = db[0] & (255 >> clearBits)
+    var j = 0
+    while j < len(db) and db[j] == 0:
+        j = j + 1
+    if j >= len(db) or db[j] != 1:
+        return false
+    var salt = str_from_bytes(slice(db, j + 1, len(db)))
+    var mh: [Int] = make_array(0, 0)
+    var z = 0
+    while z < 8:
+        push(mh, 0)
+        z = z + 1
+    var di = 0
+    while di < len(digest):
+        push(mh, digest[di])
+        di = di + 1
+    var hh = sha256_raw(str_from_bytes(mh) + salt)
+    return hh == h
+
+// rsa_verify_pkcs1 checks an RSASSA-PKCS1-v1_5 signature (RFC 8017 8.2.2)
+// over a SHA-256 digest.
+dfn rsa_verify_pkcs1(pk: RsaPub, sig: Str, digest: Str) -> Bool:
+    if pk.k == 0 or len(sig) != pk.k:
+        return false
+    var s = bi_from_bytes(sig)
+    if bi_cmp(s, pk.n) >= 0:
+        return false
+    var em = bi_to_bytes_be(bi_modexp(s, pk.e, pk.n), pk.k)
+    // EM = 0x00 0x01 0xFF... 0x00 || DigestInfo(SHA-256) || H
+    var di = "\x30\x31\x30\x0d\x06\x09\x60\x86\x48\x01\x65\x03\x04\x02\x01\x05\x00\x04\x20"
+    var tail = di + digest
+    if len(em) < len(tail) + 11:
+        return false
+    if em[0] != 0 or em[1] != 1:
+        return false
+    var i = 2
+    while i < len(em) - len(tail) - 1:
+        if em[i] != 255:
+            return false
+        i = i + 1
+    if em[i] != 0:
+        return false
+    return slice(em, len(em) - len(tail), len(em)) == tail
