@@ -77,7 +77,7 @@ dfn tls_read_n(fd: Int, n: Int) -> Str:
     var got = 0
     while got < n:
         var k = 0
-        unsafe:
+        [unlock-memory-partial]:
             k = net.net_read(fd, @pfrombits(@pbits(buf) + got), n - got)
         if k <= 0:
             got = n + 1
@@ -87,7 +87,7 @@ dfn tls_read_n(fd: Int, n: Int) -> Str:
     if limit > n:
         limit = n
     var out: [Int] = make_array(0, 0)
-    unsafe:
+    [unlock-memory-partial]:
         var base = @pbits(buf)
         var i = 0
         while i < limit:
