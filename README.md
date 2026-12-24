@@ -1,6 +1,6 @@
 # crypto
 
-Cryptographic primitives and TLS 1.3 for Velocode, implemented in pure Velo
+Cryptographic primitives and TLS 1.3 for Velocodex, implemented in pure Velo
 with no compiler intrinsics beyond the standard library.
 
 Every primitive is checked against published RFC test vectors, so the package
@@ -151,7 +151,7 @@ certificate data and invalid signatures are all rejected.
 
 ## Requirements
 
-Velocode with the standard library (`std:hash`, `std:net`, `std:encoding`,
+Velocodex with the standard library (`std:hash`, `std:net`, `std:encoding`,
 `std:rand`, `std:str`).
 
 ## Testing
@@ -159,8 +159,8 @@ Velocode with the standard library (`std:hash`, `std:net`, `std:encoding`,
 Tests are plain Velo programs in `tests/`, run from the package directory:
 
 ```sh
-velocode run tests/crypto_smoke.velo
-velocode run tests/rsa_smoke.velo
+velocodex run tests/crypto_smoke.velo
+velocodex run tests/rsa_smoke.velo
 ```
 
 `tests/tls_smoke.velo` needs a local TLS 1.3 server:

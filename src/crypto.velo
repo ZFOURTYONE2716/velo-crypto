@@ -1,4 +1,4 @@
-// Velocode crypto package: pure-Velo primitives for TLS and HTTPS.
+// Velocodex crypto package: pure-Velo primitives for TLS and HTTPS.
 //
 // Modular by design - import only what you need:
 //   pkg:crypto              hex helpers, SHA-256, HMAC, HKDF
