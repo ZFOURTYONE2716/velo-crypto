@@ -32,7 +32,7 @@ can be audited module by module and trusted link by link.
 ```toml
 # your project's velo.toml
 [dependencies]
-crypto = "github:ZFOURTYONE2716/velo-crypto"
+crypto = "github:velocodex-dev/velo-crypto"
 ```
 
 ## Quick start
